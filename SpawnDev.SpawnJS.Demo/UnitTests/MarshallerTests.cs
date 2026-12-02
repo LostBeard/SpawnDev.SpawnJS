@@ -3128,6 +3128,67 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                 AssertEqual(Show(target.ToArray()), "0,5,6,7", "Set(int[], targetOffset)");
             });
 
+            // Array<T>: foreach and the ranged ToArray/ToList each read the array in ONE interop call
+            // (a snapshot / a JS slice) instead of one call per element.
+            Test("ArrayGeneric.ForeachEnumeratesASnapshot", () =>
+            {
+                JS.Set(K, new[] { 10, 20, 30, 40 });
+                using var arr = JS.Get<Array<int>>(K);
+                Assert(arr is IEnumerable<int>, "Array<T> must be IEnumerable<T> so foreach works without ToArray()");
+                var seen = new List<int>();
+                foreach (var v in (IEnumerable<int>)arr) seen.Add(v);
+                AssertEqual(Show(seen), "10,20,30,40", "foreach over Array<int>");
+                AssertEqual(Show(arr.Where(v => v > 15).ToList()), "20,30,40", "LINQ over Array<int>");
+            });
+
+            Test("ArrayGeneric.RangedToArrayIsASlice", () =>
+            {
+                JS.Set(K, new[] { 10, 20, 30, 40 });
+                using var arr = JS.Get<Array<int>>(K);
+                AssertEqual(Show(arr.ToArray(1, 2)), "20,30", "ToArray(start, count)");
+                AssertEqual(Show(arr.ToList(1, 2)), "20,30", "ToList(start, count)");
+                AssertEqual(arr.ToArray(1, 0).Length, 0, "count 0");
+                AssertEqual(Show(arr.ToArray(2, 10)), "30,40", "a range past the end returns only the elements that exist");
+                AssertEqual(Show(arr.ToArray(1, int.MaxValue)), "20,30,40", "start + count past int.MaxValue");
+                AssertEqual(Show(((SpawnDev.SpawnJS.JSObjects.Array)arr).ToArray<int>(1, 2)), "20,30", "non-generic Array.ToArray<T>(start, count)");
+                try { arr.ToArray(-1, 2); throw new Exception("a negative start must throw (JS slice would read it from the end)"); }
+                catch (ArgumentOutOfRangeException) { }
+                try { arr.ToList(0, -1); throw new Exception("a negative count must throw"); }
+                catch (ArgumentOutOfRangeException) { }
+            });
+
+            // IEnumerableMarshaller is registered BEFORE SpawnJSObjectMarshaller, so the wrapper must still
+            // marshal as the live JS reference, never as a copied array, now that Array<T> is IEnumerable.
+            Test("ArrayGeneric.StillMarshalsAsTheSameReference", () =>
+            {
+                const string K2 = K + "_2";
+                try
+                {
+                    JS.Set(K, new[] { 10, 20, 30, 40 });
+                    using var arr = JS.Get<Array<int>>(K);
+                    JS.Set(K2, arr);
+                    arr.Push(50);
+                    AssertEqual(JS.Get<int>(K2 + ".length"), 5, "a push through the wrapper is seen at the second key (same JS array)");
+                }
+                finally { JS.Delete(K2); }
+            });
+
+            // Timing, not a pass/fail gate: per-element At(i) (the old ranged path) vs one slice call.
+            Test("ArrayGeneric.RangedReadTiming", () =>
+            {
+                const int n = 2000;
+                JS.Set(K, Enumerable.Range(0, n).ToArray());
+                using var arr = JS.Get<Array<int>>(K);
+                var sw = Stopwatch.StartNew();
+                var perElement = Enumerable.Range(0, n).Select(i => arr.At(i)).ToArray();
+                var perElementMs = sw.Elapsed.TotalMilliseconds;
+                sw.Restart();
+                var sliced = arr.ToArray(0, n);
+                var sliceMs = sw.Elapsed.TotalMilliseconds;
+                AssertEqual(Show(sliced), Show(perElement), "the slice reads the same values");
+                Console.WriteLine($"TIMING: Array<int> {n} items: per-element At(i) {perElementMs:F2} ms, one slice {sliceMs:F2} ms ({perElementMs / Math.Max(sliceMs, 0.001):F0}x)");
+            });
+
             Test("TypedArray.SetFromDotnetArrayEveryOverload", () =>
             {
                 using var bytes = new Uint8Array(3);

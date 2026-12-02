@@ -2,6 +2,18 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
+## Unreleased
+
+- **`Array<T>` is `IEnumerable<T>` again: `foreach` and LINQ work without `.ToArray()` first.** The enumerator reads the
+  whole array in ONE interop call when enumeration starts (a snapshot, the same as iterating `ToArray()`), not one call
+  per element as the old commented-out enumerator did. The indexer, `GetItem` and `At` still read live. `Array<T>` still
+  marshals as the live JS reference (`SpawnJSObjectMarshaller` wins over `IEnumerableMarshaller`; covered by a test).
+- **Ranged `ToArray(start, count)` / `ToList(start, count)` on `Array<T>` and `Array.ToArray<T>(start, count)` are one
+  JS `slice()` call**, marshalled as a single array, instead of one `at(i)` call per element: 70x faster for 2,000 ints
+  (14.10 ms vs 0.20 ms). Behaviour change at the edges: a negative `start` or `count` now throws
+  `ArgumentOutOfRangeException` (it used to read from the end via `at()`), and a range past the end returns only the
+  elements that exist (it used to pad with `default`).
+
 ## SpawnDev.SpawnJS.Blazor 3.0.12 - 2026-11-27
 
 - **Built on SpawnDev.SpawnJS 3.0.12; no change of its own.** SpawnJS.Blazor was not released for SpawnJS 3.0.9, 3.0.10

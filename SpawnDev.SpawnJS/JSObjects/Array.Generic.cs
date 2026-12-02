@@ -5,18 +5,21 @@ namespace SpawnDev.SpawnJS.JSObjects
 {
     /// <summary>
     /// A Javascript Array whose items are read as <typeparamref name="TArrayItem"/>.<br/>
-    /// Items are marshalled one at a time on access rather than up front, so enumerating a large JS
-    /// array never materialises the whole thing on the .Net side.
+    /// The indexer, <see cref="GetItem"/> and <see cref="At"/> read one live item per call.<br/>
+    /// <see cref="ToArray()"/>, the ranged <see cref="ToArray(int, int)"/> and foreach each read the array in ONE
+    /// interop call. foreach enumerates a snapshot taken when it starts, the same as iterating ToArray().
     /// </summary>
     /// <typeparam name="TArrayItem">The type each item is marshalled to</typeparam>
-    public class Array<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TArrayItem> : Array//, IEnumerable<TArrayItem>
+    public class Array<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TArrayItem> : Array, IEnumerable<TArrayItem>
     {
-        //#region IEnumerable
-        ///// <inheritdoc/>
-        //public IEnumerator<TArrayItem> GetEnumerator() => new SimpleEnumerator<TArrayItem>((i) => GetItem(i), () => Length);
-        ///// <inheritdoc/>
-        //IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
-        //#endregion
+        #region IEnumerable
+        /// <summary>
+        /// Enumerates a snapshot of the array, read in one interop call when enumeration starts (the same as iterating <see cref="ToArray()"/>).
+        /// </summary>
+        public IEnumerator<TArrayItem> GetEnumerator() => ((IEnumerable<TArrayItem>)ToArray()).GetEnumerator();
+        /// <inheritdoc/>
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+        #endregion
         /// <summary>
         /// Explicit cast to .Net array
         /// </summary>
@@ -50,17 +53,19 @@ namespace SpawnDev.SpawnJS.JSObjects
         /// <summary>
         /// Returns the array as a .Net Array
         /// </summary>
-        /// <param name="start"></param>
-        /// <param name="count"></param>
+        /// <param name="start">Zero-based index of the first element. Must not be negative.</param>
+        /// <param name="count">The number of elements to read. Must not be negative. A range that runs past the end returns only the elements that exist.</param>
         /// <returns></returns>
-        public TArrayItem[] ToArray(int start, int count) => Enumerable.Range(start, count).Select(i => At(i)).ToArray();
+        /// <remarks>One interop call: the range is taken with JS slice() and marshalled as a single array, not read element by element.</remarks>
+        public TArrayItem[] ToArray(int start, int count) => JSRef!.Call<int, int, TArrayItem[]>("slice", start, SliceEnd(start, count));
         /// <summary>
         /// Returns the array as a .Net List
         /// </summary>
-        /// <param name="start"></param>
-        /// <param name="count"></param>
+        /// <param name="start">Zero-based index of the first element. Must not be negative.</param>
+        /// <param name="count">The number of elements to read. Must not be negative. A range that runs past the end returns only the elements that exist.</param>
         /// <returns></returns>
-        public List<TArrayItem> ToList(int start, int count) => Enumerable.Range(start, count).Select(i => At(i)).ToList();
+        /// <remarks>One interop call: the range is taken with JS slice() and marshalled as a single array, not read element by element.</remarks>
+        public List<TArrayItem> ToList(int start, int count) => ToArray(start, count).ToList();
         #endregion
         /// <summary>
         /// Returns the array item at the given index
