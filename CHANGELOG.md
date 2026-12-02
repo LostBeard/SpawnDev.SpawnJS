@@ -2,7 +2,11 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
-## Unreleased
+## SpawnDev.SpawnJS.Blazor 3.0.13 - 2026-12-02
+
+- **Built on SpawnDev.SpawnJS 3.0.13; no change of its own.**
+
+## SpawnDev.SpawnJS 3.0.13 - 2026-12-02
 
 - **`Array<T>` is `IEnumerable<T>` again: `foreach` and LINQ work without `.ToArray()` first.** The enumerator reads the
   whole array in ONE interop call when enumeration starts (a snapshot, the same as iterating `ToArray()`), not one call
