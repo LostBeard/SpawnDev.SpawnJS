@@ -10,7 +10,7 @@
 		     this package's SpawnDev.SpawnJS dependency floor, so a Blazor app on SpawnJS.Blazor 3.0.8 kept resolving
 		     SpawnJS 3.0.8 through 3.0.9-3.0.12 (found by Bones, 2026-11-27). -->
 		<Version>3.0.13</Version>
-		<PackageReleaseNotes>v3.0.13 - Built on SpawnDev.SpawnJS 3.0.13 (Array&lt;T&gt; foreach, ranged reads in one interop call). No change of its own. v3.0.12 - Built on SpawnDev.SpawnJS 3.0.12 (3.0.9-3.0.12: smaller trimmed apps, trim descriptor fix, no CA1416 warnings in browser apps, AppBaseUri under Node). No change of its own. 3.0.9-3.0.11 were not released for this package, so it kept apps on SpawnJS 3.0.8. Full history: CHANGELOG.md</PackageReleaseNotes>
+		<PackageReleaseNotes>v3.0.13 - Built on SpawnDev.SpawnJS 3.0.13; no change of its own. Full history: CHANGELOG.md</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>
