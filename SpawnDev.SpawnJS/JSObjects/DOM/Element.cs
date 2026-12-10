@@ -196,6 +196,12 @@ namespace SpawnDev.SpawnJS.JSObjects
         /// Returns a NamedNodeMap object containing the assigned attributes of the corresponding HTML element.
         /// </summary>
         public NamedNodeMap Attributes => JSRef!.Get<NamedNodeMap>("attributes");
+
+        /// <summary>
+        /// The names of the element's attributes, in order.<br/>
+        /// https://developer.mozilla.org/en-US/docs/Web/API/Element/getAttributeNames
+        /// </summary>
+        public string[] GetAttributeNames() => JSRef!.Call<string[]>("getAttributeNames");
         /// <summary>
         /// Returns a HTMLSlotElement representing the &lt;slot> the node is inserted in.
         /// </summary>

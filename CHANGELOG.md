@@ -8,6 +8,8 @@ All notable changes to SpawnDev.SpawnJS.
   length, item / add / remove, validity; option value / text / label / selected / defaultSelected / disabled / index). For
   SpawnDev.SpawnJS.RazorRenderer's `<select>` / `<option>` handling (bound values, `<select multiple>`). Trim descriptor
   regenerated (635 wrappers). Tests in `FormElementTests` (3); suite 306/0, trimmed 305/0 (1 skip by design).
+- **NEW: `ShadowRoot.ActiveElement`** (the focused element inside a shadow tree) and **`Element.GetAttributeNames()`**.
+  For RazorRenderer's focus restore and markup `<script>` handling. Test in `FormElementTests`.
 
 ## SpawnDev.SpawnJS.Blazor 3.0.13 - 2026-12-02
 

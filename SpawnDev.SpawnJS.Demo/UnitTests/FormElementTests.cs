@@ -62,6 +62,29 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                 return Task.CompletedTask;
             });
 
+            await testAsync("Element.GetAttributeNames and ShadowRoot.ActiveElement", () =>
+            {
+                using var document = js.Get<Document>("document");
+                using var host = document.CreateElement<HTMLDivElement>("div");
+                host.SetAttribute("data-a", "1");
+                host.SetAttribute("title", "t");
+                var names = host.GetAttributeNames();
+                if (names.Length != 2 || names[0] != "data-a" || names[1] != "title") throw new Exception($"GetAttributeNames: {string.Join(",", names)}");
+                document.Body!.Append(host);
+                try
+                {
+                    using var shadow = host.AttachShadow(new AttachShadowRootOptions { Mode = "open" });
+                    using var input = document.CreateElement<HTMLInputElement>("input");
+                    shadow.Append(input);
+                    if (shadow.ActiveElement != null) throw new Exception("ActiveElement before focus should be null");
+                    input.Focus();
+                    using var active = shadow.ActiveElement;
+                    if (active == null || !active.IsSameNode(input)) throw new Exception("ShadowRoot.ActiveElement is not the focused input");
+                }
+                finally { host.Remove(); }
+                return Task.CompletedTask;
+            });
+
             await testAsync("HTMLOptionElement value falls back to its text", () =>
             {
                 using var o = js.Call<string, HTMLOptionElement>("document.createElement", "option");

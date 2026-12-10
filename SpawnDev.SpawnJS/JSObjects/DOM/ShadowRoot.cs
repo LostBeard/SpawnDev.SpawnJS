@@ -45,6 +45,12 @@ namespace SpawnDev.SpawnJS.JSObjects
         public Element? FullscreenElement => JSRef!.Get<Element?>("fullscreenElement");
 
         /// <summary>
+        /// The element within this shadow tree that has focus, or null when focus is not inside it.<br/>
+        /// https://developer.mozilla.org/en-US/docs/Web/API/ShadowRoot/activeElement
+        /// </summary>
+        public Element? ActiveElement => JSRef!.Get<Element?>("activeElement");
+
+        /// <summary>
         /// The Document.pictureInPictureElement read-only property returns the Element that is currently being presented in picture-in-picture mode in this document, or null if picture-in-picture mode is not currently in use.
         /// </summary>
         public Element? PictureInPictureElement => JSRef!.Get<Element?>("pictureInPictureElement");
