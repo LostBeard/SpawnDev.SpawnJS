@@ -254,8 +254,10 @@
     <type fullname="SpawnDev.SpawnJS.JSObjects.HTMLImageElement" required="false"><method name=".ctor" /></type>
     <type fullname="SpawnDev.SpawnJS.JSObjects.HTMLInputElement" required="false"><method name=".ctor" /></type>
     <type fullname="SpawnDev.SpawnJS.JSObjects.HTMLMediaElement" required="false"><method name=".ctor" /></type>
+    <type fullname="SpawnDev.SpawnJS.JSObjects.HTMLOptionElement" required="false"><method name=".ctor" /></type>
     <type fullname="SpawnDev.SpawnJS.JSObjects.HTMLParagraphElement" required="false"><method name=".ctor" /></type>
     <type fullname="SpawnDev.SpawnJS.JSObjects.HTMLScriptElement" required="false"><method name=".ctor" /></type>
+    <type fullname="SpawnDev.SpawnJS.JSObjects.HTMLSelectElement" required="false"><method name=".ctor" /></type>
     <type fullname="SpawnDev.SpawnJS.JSObjects.HTMLSlotElement" required="false"><method name=".ctor" /></type>
     <type fullname="SpawnDev.SpawnJS.JSObjects.HTMLSourceElement" required="false"><method name=".ctor" /></type>
     <type fullname="SpawnDev.SpawnJS.JSObjects.HTMLStyleElement" required="false"><method name=".ctor" /></type>

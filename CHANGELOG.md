@@ -2,6 +2,13 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
+## 3.0.14 - unreleased
+
+- **NEW: `HTMLSelectElement` and `HTMLOptionElement` wrappers** (value, type / multiple, options, selectedOptions, selectedIndex,
+  length, item / add / remove, validity; option value / text / label / selected / defaultSelected / disabled / index). For
+  SpawnDev.SpawnJS.RazorRenderer's `<select>` / `<option>` handling (bound values, `<select multiple>`). Trim descriptor
+  regenerated (635 wrappers). Tests in `FormElementTests` (3); suite 306/0, trimmed 305/0 (1 skip by design).
+
 ## SpawnDev.SpawnJS.Blazor 3.0.13 - 2026-12-02
 
 - **Built on SpawnDev.SpawnJS 3.0.13; no change of its own.**

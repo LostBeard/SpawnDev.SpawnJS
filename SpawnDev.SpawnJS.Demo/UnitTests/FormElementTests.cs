@@ -15,6 +15,65 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
         {
             var js = SpawnJSRuntime.Instance;
 
+            await testAsync("HTMLSelectElement value, options and selection", () =>
+            {
+                using var select = js.Call<string, HTMLSelectElement>("document.createElement", "select");
+                foreach (var v in new[] { "a", "b", "c" })
+                {
+                    using var o = js.Call<string, HTMLOptionElement>("document.createElement", "option");
+                    o.Value = v;
+                    o.Text = "Option " + v;
+                    select.Add(o);
+                }
+                if (select.Length != 3) throw new Exception($"Length {select.Length}");
+                if (select.Type != "select-one" || select.Multiple) throw new Exception($"Type {select.Type} / Multiple {select.Multiple}");
+                select.Value = "b";
+                if (select.Value != "b" || select.SelectedIndex != 1) throw new Exception($"Value {select.Value} / SelectedIndex {select.SelectedIndex}");
+                select.Value = "nope";   // a value no option has selects nothing
+                if (select.Value != "" || select.SelectedIndex != -1) throw new Exception($"unmatched value: Value '{select.Value}' / SelectedIndex {select.SelectedIndex}");
+                using (var c = select.Item(2))
+                {
+                    if (c == null || c.Value != "c" || c.Text != "Option c" || c.Index != 2) throw new Exception($"Item(2) {c?.Value}/{c?.Text}/{c?.Index}");
+                    c.Selected = true;
+                }
+                if (select.Value != "c") throw new Exception($"after Item(2).Selected: {select.Value}");
+                select.Remove(0);
+                if (select.Length != 2 || select.Value != "c") throw new Exception($"after Remove(0): Length {select.Length} / Value {select.Value}");
+                return Task.CompletedTask;
+            });
+
+            await testAsync("HTMLSelectElement multiple: SelectedOptions", () =>
+            {
+                using var select = js.Call<string, HTMLSelectElement>("document.createElement", "select");
+                select.Multiple = true;
+                foreach (var v in new[] { "x", "y", "z" })
+                {
+                    using var o = js.Call<string, HTMLOptionElement>("document.createElement", "option");
+                    o.Value = v;
+                    o.Selected = v != "y";
+                    select.Add(o);
+                }
+                if (select.Type != "select-multiple") throw new Exception($"Type {select.Type}");
+                using var selected = select.SelectedOptions;
+                if (selected.Length != 2) throw new Exception($"SelectedOptions.Length {selected.Length}");
+                using var first = selected.Item<HTMLOptionElement>(0);
+                using var second = selected.Item<HTMLOptionElement>(1);
+                if (first?.Value != "x" || second?.Value != "z") throw new Exception($"selected {first?.Value},{second?.Value}");
+                return Task.CompletedTask;
+            });
+
+            await testAsync("HTMLOptionElement value falls back to its text", () =>
+            {
+                using var o = js.Call<string, HTMLOptionElement>("document.createElement", "option");
+                o.Text = "plain";
+                if (o.Value != "plain") throw new Exception($"Value without a value attribute: '{o.Value}'");
+                o.Label = "L";
+                o.DefaultSelected = true;
+                o.Disabled = true;
+                if (o.Label != "L" || !o.DefaultSelected || !o.Disabled) throw new Exception($"read back {o.Label}/{o.DefaultSelected}/{o.Disabled}");
+                return Task.CompletedTask;
+            });
+
             await testAsync("HTMLTextAreaElement value round-trips exactly", () =>
             {
                 using var ta = js.Call<string, HTMLTextAreaElement>("document.createElement", "textarea");
