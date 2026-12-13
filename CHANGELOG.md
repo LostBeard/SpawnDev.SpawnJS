@@ -2,6 +2,13 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
+## SpawnDev.SpawnJS.Blazor 3.0.15 - 2026-12-13 - security: ASP.NET Core 10.0.16
+
+- **Microsoft.AspNetCore.Components.Web and .WebAssembly 10.0.0 -> 10.0.16.** They bring Microsoft.Extensions.Validation
+  (via Components.Forms), vulnerable below 10.0.16 (CVE-2026-136568 / GHSA-rqwp-67g9-2w53, ASP.NET Core denial of service;
+  consumers saw NU1903). No code change. Still on SpawnDev.SpawnJS 3.0.14: SpawnJS itself takes no ASP.NET Core dependency,
+  so it is not re-released; the next SpawnJS release is 3.0.16, with SpawnJS.Blazor 3.0.16 in lockstep again.
+
 ## SpawnDev.SpawnJS.Blazor 3.0.14 - 2026-12-11
 
 - **Built on SpawnDev.SpawnJS 3.0.14; no change of its own.**
