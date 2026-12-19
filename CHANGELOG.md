@@ -13,10 +13,14 @@ All notable changes to SpawnDev.SpawnJS.
 - **Included services:** `BluetoothRemoteGATTService.GetIncludedService(uuid)` and `GetIncludedServices()` / `(uuid)` (browser support varies).
 - **Advertisements:** `BluetoothDevice.WatchingAdvertisements`; `BluetoothAdvertisingEvent.Name`, `Appearance`, and `RSSIOrNull` /
   `TxPowerOrNull` (null when the advertisement has no reading; `RSSI` / `TxPower` read that as 0, unchanged).
+- **Service data filters:** `BluetoothDeviceFilter.ServiceData` (`BluetoothServiceDataFilter`: service, `dataPrefix`, `mask`). The docs of
+  `BluetoothDeviceFilter.Services` and `BluetoothDeviceOptions.OptionalServices` say a numeric alias goes in as its full UUID string,
+  `BluetoothUUID.GetService(0x180Fu)` (the lists stay string lists, so existing code is unchanged).
 - **`Bluetooth.OnAvailabilityChanged`**, and the docs of the parameterless `Bluetooth.RequestDevice()` now say browsers reject it with a
   TypeError (filters, or acceptAllDevices: true, are required).
 - Tests: BluetoothOverloadTests (a JS stub records each call's method, argument count and first argument: zero arguments for the
-  enumerating forms, one unchanged string or number for the filtered ones; typed arrays of results; a rejected promise reaches the caller).
+  enumerating forms, one unchanged string or number for the filtered ones; typed arrays of results; a rejected promise reaches the caller;
+  `RequestDevice` options reach JS with `dataPrefix` / `mask` as Uint8Arrays, for manufacturer and service data filters).
   Red check: passing null in `GetPrimaryServices()` fails it (`n: 1`, expected 0).
 
 ## SpawnDev.SpawnJS.Blazor 3.0.15 - 2026-12-13 - security: ASP.NET Core 10.0.16

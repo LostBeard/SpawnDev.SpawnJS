@@ -22,6 +22,18 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
             return 1;
         })()";
 
+        const string RequestStub = @"(() => {
+            const buf = (v) => v == null ? null : { ctor: v.constructor.name, bytes: Array.from(ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : (v instanceof ArrayBuffer ? new Uint8Array(v) : [])) };
+            globalThis.__BTREQ = { last: null, requestDevice: function (o) {
+                const f = o.filters[0];
+                globalThis.__BTREQ.last = JSON.stringify({ n: arguments.length, services: f.services, name: f.name,
+                    manufacturerData: (f.manufacturerData || []).map(m => ({ companyIdentifier: m.companyIdentifier, dataPrefix: buf(m.dataPrefix), mask: buf(m.mask) })),
+                    serviceData: (f.serviceData || []).map(m => ({ service: m.service, dataPrefix: buf(m.dataPrefix), mask: buf(m.mask) })),
+                    optionalServices: o.optionalServices, acceptAllDevices: o.acceptAllDevices });
+                return Promise.resolve({ id: 'dev1', name: 'iTAG' }); } };
+            return 1;
+        })()";
+
         static string LastCall(SpawnJSRuntime js) => js.Call<string, string>("eval", "JSON.stringify(__spawnBtStub.calls[__spawnBtStub.calls.length - 1])");
 
         static void Expect(SpawnJSRuntime js, string name, int n, string? a0Json, string t0)
@@ -77,6 +89,26 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                 TwoUuids(await service.GetIncludedServices("battery_service"), o => o.UUID); Expect(js, "getIncludedServices", 1, "\"battery_service\"", "string");
                 TwoUuids(await service.GetIncludedServices(0x180Fu), o => o.UUID); Expect(js, "getIncludedServices", 1, "6159", "number");
                 using var one = await service.GetIncludedService("battery_service"); Expect(js, "getIncludedService", 1, "\"battery_service\"", "string");
+            });
+            await testAsync("Bluetooth.RequestDevice_FiltersReachJS", async () =>
+            {
+                // the browser needs BufferSources for dataPrefix / mask, the numeric alias as its full UUID string
+                js.Call<string, int>("eval", RequestStub);
+                using var bluetooth = js.Get<Bluetooth>("__BTREQ");
+                using var device = await bluetooth.RequestDevice(new BluetoothDeviceOptions
+            {
+                Filters = new[] { new BluetoothDeviceFilter
+                {
+                    Services = new[] { BluetoothUUID.GetService(0x180Fu) }, Name = "iTAG",
+                    ManufacturerData = new[] { new BluetoothDeviceManufacturerFilter { CompanyIdentifier = 76, DataPrefix = new byte[] { 2, 21 }, Mask = new byte[] { 255, 255 } } },
+                    ServiceData = new[] { new BluetoothServiceDataFilter { Service = "battery_service", DataPrefix = new byte[] { 100 }, Mask = new byte[] { 240 } } },
+                } },
+                OptionalServices = new[] { "0000180a-0000-1000-8000-00805f9b34fb" },
+            });
+                if (device.Name != "iTAG") throw new Exception($"device name {device.Name}");
+                var got = js.Call<string, string>("eval", "__BTREQ.last");
+                const string want = "{\"n\":1,\"services\":[\"0000180f-0000-1000-8000-00805f9b34fb\"],\"name\":\"iTAG\",\"manufacturerData\":[{\"companyIdentifier\":76,\"dataPrefix\":{\"ctor\":\"Uint8Array\",\"bytes\":[2,21]},\"mask\":{\"ctor\":\"Uint8Array\",\"bytes\":[255,255]}}],\"serviceData\":[{\"service\":\"battery_service\",\"dataPrefix\":{\"ctor\":\"Uint8Array\",\"bytes\":[100]},\"mask\":{\"ctor\":\"Uint8Array\",\"bytes\":[240]}}],\"optionalServices\":[\"0000180a-0000-1000-8000-00805f9b34fb\"]}";
+                if (got != want) throw new Exception($"requestDevice got {got}, expected {want}");
             });
             await testAsync("Bluetooth.RejectedPromiseReachesTheCaller", async () =>
             {
