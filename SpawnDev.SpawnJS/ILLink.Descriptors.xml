@@ -697,6 +697,7 @@
     <type fullname="SpawnDev.SpawnJS.JSObjects.BluetoothDeviceFilter" required="false" preserve="methods" />
     <type fullname="SpawnDev.SpawnJS.JSObjects.BluetoothDeviceManufacturerFilter" required="false" preserve="methods" />
     <type fullname="SpawnDev.SpawnJS.JSObjects.BluetoothDeviceOptions" required="false" preserve="methods" />
+    <type fullname="SpawnDev.SpawnJS.JSObjects.BluetoothServiceDataFilter" required="false" preserve="methods" />
     <type fullname="SpawnDev.SpawnJS.JSObjects.ByteLengthQueuingStrategyOptions" required="false" preserve="methods" />
     <type fullname="SpawnDev.SpawnJS.JSObjects.CSSStyleSheetOptions" required="false" preserve="methods" />
     <type fullname="SpawnDev.SpawnJS.JSObjects.CacheMatchOptions" required="false" preserve="methods" />
