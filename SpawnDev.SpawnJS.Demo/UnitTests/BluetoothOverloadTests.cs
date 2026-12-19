@@ -92,14 +92,14 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
             });
             await testAsync("Bluetooth.RequestDevice_FiltersReachJS", async () =>
             {
-                // the browser needs BufferSources for dataPrefix / mask, the numeric alias as its full UUID string
+                // the browser needs BufferSources for dataPrefix / mask (a literal UUID: BluetoothUUID is missing where Web Bluetooth is)
                 js.Call<string, int>("eval", RequestStub);
                 using var bluetooth = js.Get<Bluetooth>("__BTREQ");
                 using var device = await bluetooth.RequestDevice(new BluetoothDeviceOptions
             {
                 Filters = new[] { new BluetoothDeviceFilter
                 {
-                    Services = new[] { BluetoothUUID.GetService(0x180Fu) }, Name = "iTAG",
+                    Services = new[] { "0000180f-0000-1000-8000-00805f9b34fb" }, Name = "iTAG",
                     ManufacturerData = new[] { new BluetoothDeviceManufacturerFilter { CompanyIdentifier = 76, DataPrefix = new byte[] { 2, 21 }, Mask = new byte[] { 255, 255 } } },
                     ServiceData = new[] { new BluetoothServiceDataFilter { Service = "battery_service", DataPrefix = new byte[] { 100 }, Mask = new byte[] { 240 } } },
                 } },
@@ -109,6 +109,14 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                 var got = js.Call<string, string>("eval", "__BTREQ.last");
                 const string want = "{\"n\":1,\"services\":[\"0000180f-0000-1000-8000-00805f9b34fb\"],\"name\":\"iTAG\",\"manufacturerData\":[{\"companyIdentifier\":76,\"dataPrefix\":{\"ctor\":\"Uint8Array\",\"bytes\":[2,21]},\"mask\":{\"ctor\":\"Uint8Array\",\"bytes\":[255,255]}}],\"serviceData\":[{\"service\":\"battery_service\",\"dataPrefix\":{\"ctor\":\"Uint8Array\",\"bytes\":[100]},\"mask\":{\"ctor\":\"Uint8Array\",\"bytes\":[240]}}],\"optionalServices\":[\"0000180a-0000-1000-8000-00805f9b34fb\"]}";
                 if (got != want) throw new Exception($"requestDevice got {got}, expected {want}");
+            });
+            await testAsync("Bluetooth.BluetoothUUID_NumericAliases", () =>
+            {
+                if (js.Call<string, string>("eval", "typeof BluetoothUUID") == "undefined") throw new MarshallerTests.SkipException("no Web Bluetooth (BluetoothUUID) in this browser");
+                if (BluetoothUUID.GetService(0x180Fu) != "0000180f-0000-1000-8000-00805f9b34fb") throw new Exception($"GetService(0x180F) = {BluetoothUUID.GetService(0x180Fu)}");
+                if (BluetoothUUID.GetCharacteristic(0x2A19u) != "00002a19-0000-1000-8000-00805f9b34fb") throw new Exception($"GetCharacteristic(0x2A19) = {BluetoothUUID.GetCharacteristic(0x2A19u)}");
+                if (BluetoothUUID.GetDescriptor(0x2902u) != "00002902-0000-1000-8000-00805f9b34fb") throw new Exception($"GetDescriptor(0x2902) = {BluetoothUUID.GetDescriptor(0x2902u)}");
+                return Task.CompletedTask;
             });
             await testAsync("Bluetooth.RejectedPromiseReachesTheCaller", async () =>
             {

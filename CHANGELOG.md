@@ -24,7 +24,8 @@ All notable changes to SpawnDev.SpawnJS.
   TypeError (filters, or acceptAllDevices: true, are required).
 - Tests: BluetoothOverloadTests (a JS stub records each call's method, argument count and first argument: zero arguments for the
   enumerating forms, one unchanged string or number for the filtered ones; typed arrays of results; a rejected promise reaches the caller;
-  `RequestDevice` options reach JS with `dataPrefix` / `mask` as Uint8Arrays, for manufacturer and service data filters).
+  `RequestDevice` options reach JS with `dataPrefix` / `mask` as Uint8Arrays, for manufacturer and service data filters; the numeric
+  `BluetoothUUID` lookups, skipped where the browser has no Web Bluetooth, e.g. Firefox).
   Red check: passing null in `GetPrimaryServices()` fails it (`n: 1`, expected 0).
 - `BluetoothServiceDataFilter` added to ILLink.Descriptors.xml (Tools/GenerateTrimDescriptor.cs; the suite's Trimming.DescriptorListsEveryWrapper caught it).
 

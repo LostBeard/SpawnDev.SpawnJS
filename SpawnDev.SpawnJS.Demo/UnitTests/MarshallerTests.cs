@@ -103,7 +103,7 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
 
         static string Sanitize(string v) => v.Replace("\r", " ").Replace("\n", " ").Replace("|", "/");
 
-        class SkipException : Exception { public SkipException(string m) : base(m) { } }
+        internal class SkipException : Exception { public SkipException(string m) : base(m) { } }
         static void Skip(string why) => throw new SkipException(why);
 
         static void Assert(bool condition, string message)
