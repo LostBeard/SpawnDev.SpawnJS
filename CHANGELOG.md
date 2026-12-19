@@ -2,7 +2,11 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
-## SpawnDev.SpawnJS 3.0.16 - unreleased
+## SpawnDev.SpawnJS.Blazor 3.0.16 - 2026-12-18
+
+- **Built on SpawnDev.SpawnJS 3.0.16; no change of its own** (lockstep again after the 3.0.15 security release).
+
+## SpawnDev.SpawnJS 3.0.16 - 2026-12-18
 
 - **Web Bluetooth discovery overloads (the Web Bluetooth draft makes the UUID optional; MDN shows one form only).** New:
   `BluetoothRemoteGATTServer.GetPrimaryServices()`, `BluetoothRemoteGATTService.GetCharacteristics()` (no UUID: every accessible entry,

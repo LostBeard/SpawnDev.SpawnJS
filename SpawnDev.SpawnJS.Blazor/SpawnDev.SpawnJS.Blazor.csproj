@@ -9,8 +9,8 @@
 		<!-- Released in lockstep with SpawnDev.SpawnJS, even with no change of its own: the ProjectReference above becomes
 		     this package's SpawnDev.SpawnJS dependency floor, so a Blazor app on SpawnJS.Blazor 3.0.8 kept resolving
 		     SpawnJS 3.0.8 through 3.0.9-3.0.12 (found by Bones, 2026-11-27). -->
-		<Version>3.0.15</Version>
-		<PackageReleaseNotes>v3.0.15 - Security: Microsoft.AspNetCore.Components.Web/WebAssembly 10.0.16 (CVE-2026-136568). On SpawnDev.SpawnJS 3.0.14. Full history: CHANGELOG.md</PackageReleaseNotes>
+		<Version>3.0.16</Version>
+		<PackageReleaseNotes>v3.0.16 - Built on SpawnDev.SpawnJS 3.0.16 (Web Bluetooth additions); no change of its own. Full history: CHANGELOG.md</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

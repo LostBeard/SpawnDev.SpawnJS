@@ -6,8 +6,8 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>True</AllowUnsafeBlocks>
-		<Version>3.0.14</Version>
-		<PackageReleaseNotes>v3.0.14 - HTMLSelectElement / HTMLOptionElement wrappers, ShadowRoot.ActiveElement, Element.GetAttributeNames. Full history: CHANGELOG.md</PackageReleaseNotes>
+		<Version>3.0.16</Version>
+		<PackageReleaseNotes>v3.0.16 - Web Bluetooth: discovery overloads without a UUID, numeric UUID aliases, included services, service data filters, advertisement name / appearance. Full history: CHANGELOG.md</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>
