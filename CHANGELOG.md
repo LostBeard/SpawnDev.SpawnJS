@@ -2,13 +2,19 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
-## SpawnDev.SpawnJS 3.0.17 - unreleased
+## SpawnDev.SpawnJS.Blazor 3.0.17 - 2026-12-22
+
+- **Built on SpawnDev.SpawnJS 3.0.17; no change of its own.**
+
+## SpawnDev.SpawnJS 3.0.17 - 2026-12-22
 
 - **New `Toolbox.OPFSRangeReader`: many small byte ranges of one or more OPFS files in one call, the bytes staying in JS.** The files form one
   address space (a model stored in parts), and a range may cross from one into the next. The ranges are read in small workers through read-only
   sync access handles, 8 of them unless `WorkerCount` says otherwise: a handle reads one range at a time, and a cold disk is only fast with several
   reads to do. Where that is not possible (no sync handles, a file locked by a writer, workers blocked) the reader uses blob slices, with
   the same results. An open reader locks the files it has read against writers until it is disposed. For the Qwen4 n-gram table in ILGPU.ML.
+  Measured on a cold SATA SSD (11.8 GB in 88 files, rows of 72 bytes) with 1 / 4 / 8 / 16 workers: 16,384 rows 4.1-4.5 s / 1.2-1.3 s / 0.66-0.84 s /
+  0.44-0.47 s, 16 rows 4.5 / 2.5 / 1.9-2.1 / 1.7 ms. The first calls after opening take longer (20-220 ms), since each file is opened at its first use.
 - **Fix: `OPFSSyncStream.Read(byte[], int, int)` and `Write(byte[], int, int)` ignored offset and count.** A read filled the whole array from index 0
   and a write put the whole array into the file. Only synchronous calls in a dedicated worker were affected (also through `OPFSStream` there).
 - **Fix: `ArrayBufferStream.Read(byte[], int, int)` applied the offset twice** (since the HeapView update of August): the bytes landed at 2 x offset, or
