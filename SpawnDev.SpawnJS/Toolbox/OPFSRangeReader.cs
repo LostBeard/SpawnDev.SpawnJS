@@ -5,8 +5,10 @@ namespace SpawnDev.SpawnJS.Toolbox
     /// <summary>
     /// Reads many small byte ranges of one or more OPFS files in one call, the bytes staying in JS.<br/>
     /// The files form one address space in the order given (a model stored in parts); a range may cross from one file into the next.<br/>
-    /// The ranges are read in a small worker through a <see cref="FileSystemSyncAccessHandle"/> per file, opened at the first range in that file:
-    /// 3 to 8 us for a 72-byte row in Chrome (two machines, file in the system's cache), against 0.2 to 1 ms for <c>blob.slice().arrayBuffer()</c>.
+    /// The ranges are read in small workers (<see cref="WorkerCount"/>) through a <see cref="FileSystemSyncAccessHandle"/> per file, opened at the first
+    /// range in that file.<br/>
+    /// Files in the system's cache, one worker: 3 to 11 us for a 72-byte row in Chrome (two machines), against 0.2 to 1 ms for <c>blob.slice().arrayBuffer()</c>.
+    /// Files on a cold SATA SSD: 0.25 ms a row for each worker (11.8 GB in 88 files).<br/>
     /// In a private window, where Chrome keeps OPFS in memory, a row costs ~100 us. When sync handles are not possible (not supported, a file locked by
     /// a writer, workers blocked) the reader uses blob slices from then on; the results are the same.
     /// </summary>
@@ -16,39 +18,98 @@ namespace SpawnDev.SpawnJS.Toolbox
     /// </remarks>
     public sealed class OPFSRangeReader : IDisposable
     {
-        // [ 'open', reader, handles, starts ], [ 'read', reader, id, offsets, counts (one number or an Int32Array) ], [ 'close', reader ]
-        // answers { id, bytes, error }. starts: the first byte of each file, then the total length.
+        // Every worker runs this script. The page talks to the first one only:
+        // [ 'open', reader, handles, starts, workers ], [ 'read', reader, id, offsets, counts (one number or an Int32Array) ], [ 'close', reader ],
+        // [ 'kid', port ]; answers { id, bytes, error }. starts: the first byte of each file, then the total length.
+        // The first worker splits a read over the others, through their ports, and puts the bytes in the caller's order. A sync handle reads one
+        // range at a time, so the workers are what gives a cold disk several reads to do at once.
         internal const string WorkerScript = """
-            const readers = new Map();
+            const readers = new Map(), kids = [], calls = new Map();
+            let callIds = 0;
+            let shares = false;     // read-only handles: several workers can have the same file open. Elsewhere a handle locks it for everyone
+            const mode = { get mode() { shares = true; return 'read-only'; } };
             const handleOf = (r, i) => {
-                if (r.closed) throw new Error('the reader is closed');
-                return r.handles[i] ??= r.files[i].createSyncAccessHandle({ mode: 'read-only' });
+                if (!r || r.closed) throw new Error('the reader is closed');
+                if (r.handles[i]) return r.handles[i];
+                const handle = r.handles[i] = r.files[i].createSyncAccessHandle(mode);
+                handle.catch(() => { r.handles[i] = null; });   // locked now, perhaps not at the next read
+                return handle;
+            };
+            // reads part k = counts[k] bytes at ats[k] of file files[k] to out[to[k]], for all parts
+            const readParts = async (r, files, ats, counts, to, out) => {
+                const open = [];
+                for (let k = 0; k < files.length; k++) {
+                    const f = files[k], n = counts[k];
+                    const handle = open[f] ??= await handleOf(r, f);
+                    const got = handle.read(out.subarray(to[k], to[k] + n), { at: ats[k] });
+                    if (got !== n) throw new Error(`file ${f}: ${got} of ${n} bytes at ${ats[k]}`);
+                }
             };
             const read = async (r, offsets, counts) => {
-                const n = offsets.length, each = typeof counts === 'number' ? counts : -1;
-                let total = n * each;
-                if (each < 0) { total = 0; for (let k = 0; k < n; k++) total += counts[k]; }
-                const out = new Uint8Array(total), open = [], starts = r.starts;
+                if (!r || r.closed) throw new Error('the reader is closed');
+                const n = offsets.length, each = typeof counts === 'number' ? counts : -1, starts = r.starts, nFiles = r.files.length;
+                const workers = Math.min(r.workers, kids.length + 1);
+                // file f belongs to worker f % workers; with fewer files than workers, to every worker w with w % files = f, in turn
+                if (nFiles < workers && !shares) handleOf(r, 0);    // the browser asks for the mode during the call, or it does not know it
+                const spread = nFiles < workers && shares, turn = spread ? new Int32Array(nFiles) : null;
+                const parts = Array.from({ length: workers }, () => ({ files: [], ats: [], counts: [], to: [], bytes: 0 }));
                 let pos = 0;
                 for (let k = 0; k < n; k++) {
                     let at = offsets[k], left = each < 0 ? counts[k] : each;
-                    let lo = 0, hi = starts.length - 2;     // the last file that starts at or before `at`
-                    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= at) lo = mid; else hi = mid - 1; }
+                    let f = 0, hi = nFiles - 1;     // the last file that starts at or before `at`
+                    while (f < hi) { const mid = (f + hi + 1) >> 1; if (starts[mid] <= at) f = mid; else hi = mid - 1; }
                     while (left > 0) {
-                        while (at >= starts[lo + 1]) lo++;
-                        const take = Math.min(left, starts[lo + 1] - at);
-                        const handle = open[lo] ??= await handleOf(r, lo);
-                        const got = handle.read(out.subarray(pos, pos + take), { at: at - starts[lo] });
-                        if (got !== take) throw new Error(`file ${lo}: ${got} of ${take} bytes at ${at - starts[lo]}`);
+                        while (at >= starts[f + 1]) f++;
+                        const take = Math.min(left, starts[f + 1] - at);
+                        let w = f % workers;
+                        if (spread) { w = f + nFiles * turn[f]++; if (w + nFiles >= workers) turn[f] = 0; }
+                        const p = parts[w];
+                        p.files.push(f); p.ats.push(at - starts[f]); p.counts.push(take); p.to.push(pos); p.bytes += take;
                         pos += take; at += take; left -= take;
                     }
                 }
+                const out = new Uint8Array(pos), waits = [];
+                for (let w = 1; w < workers; w++) {
+                    const p = parts[w];
+                    if (!p.files.length) continue;
+                    const id = ++callIds, files = Int32Array.from(p.files), ats = Float64Array.from(p.ats), sizes = Int32Array.from(p.counts);
+                    waits.push(new Promise((done, fail) => calls.set(id, { done, fail })).then(bytes => {
+                        for (let k = 0, from = 0; k < p.to.length; from += p.counts[k++]) out.set(bytes.subarray(from, from + p.counts[k]), p.to[k]);
+                    }));
+                    kids[w - 1].postMessage(['parts', r.key, id, files, ats, sizes, p.bytes], [files.buffer, ats.buffer, sizes.buffer]);
+                }
+                const own = parts[0];
+                waits.push(readParts(r, own.files, own.ats, own.counts, own.to, out));
+                await Promise.all(waits);
                 return out;
             };
-            self.onmessage = async ({ data: [op, key, a, b, c] }) => {
-                if (op === 'open') { readers.set(key, { files: a, starts: b, handles: [], closed: false }); return; }
+            // what another worker does for the first one
+            const readForFirst = async (r, files, ats, counts, total) => {
+                const out = new Uint8Array(total), to = new Float64Array(files.length);
+                for (let k = 1; k < to.length; k++) to[k] = to[k - 1] + counts[k - 1];
+                await readParts(r, files, ats, counts, to, out);
+                return out;
+            };
+            const serve = answerTo => async ({ data }) => {
+                const [op, key, a, b, c, d, e] = data;
+                if (op === 'hub') { key.onmessage = serve(key); return; }
+                if (op === 'kid') {
+                    kids.push(key);
+                    key.onmessage = ({ data: { id, bytes, error } }) => {
+                        const call = calls.get(id);
+                        calls.delete(id);
+                        if (error) call.fail(new Error(error)); else call.done(bytes);
+                    };
+                    return;
+                }
+                if (op === 'open') {
+                    readers.set(key, { key, files: a, starts: b, workers: c, handles: [], closed: false });
+                    for (const kid of kids) kid.postMessage(data);
+                    return;
+                }
                 const r = readers.get(key);
                 if (op === 'close') {
+                    for (const kid of kids) kid.postMessage(data);
                     if (!r) return;
                     r.closed = true;
                     readers.delete(key);
@@ -56,14 +117,15 @@ namespace SpawnDev.SpawnJS.Toolbox
                     return;
                 }
                 try {
-                    const bytes = await read(r, b, c);
-                    self.postMessage({ id: a, bytes, error: null }, [bytes.buffer]);
-                } catch (e) { self.postMessage({ id: a, bytes: null, error: `${e}` }); }
+                    const bytes = op === 'read' ? await read(r, b, c) : await readForFirst(r, b, c, d, e);
+                    answerTo.postMessage({ id: a, bytes, error: null }, [bytes.buffer]);
+                } catch (x) { answerTo.postMessage({ id: a, bytes: null, error: `${x}` }); }
             };
+            self.onmessage = serve(self);
             """;
 
-        // one worker for every reader of this scope: a reader that is not reading costs it nothing
-        private static Worker? s_worker;
+        // the workers of every reader of this scope: a reader that is not reading costs them nothing
+        private static readonly List<Worker> s_workers = new();
         private static bool s_workerFailed;
         private static int s_ids;
         private static readonly Dictionary<int, TaskCompletionSource<Uint8Array>> s_pending = new();
@@ -73,6 +135,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         private readonly List<FileSystemFileHandle> _handles;
         private readonly Blob _blob; // the files, one after another
         private readonly long[] _starts;
+        private readonly int _workers = WorkerCount;
         private bool _openedInWorker, _disposed;
 
         /// <summary>The bytes of all files together.</summary>
@@ -81,6 +144,16 @@ namespace SpawnDev.SpawnJS.Toolbox
         public bool UsesSyncAccess { get; private set; }
         /// <summary>False: readers opened from now on use blob slices only (to compare, or for tests).</summary>
         public static bool SyncAccessEnabled { get; set; } = true;
+        /// <summary>
+        /// How many workers read for a reader opened from now on, 1 to 16. A file is opened in one of them, or in several when there are fewer files
+        /// than workers. More than one matters for rows that are not in the system's cache: each worker gives the disk one read to do at a time.
+        /// </summary>
+        public static int WorkerCount
+        {
+            get => s_workerCount;
+            set => s_workerCount = value is >= 1 and <= 16 ? value : throw new ArgumentOutOfRangeException(nameof(value), "1 to 16 workers");
+        }
+        private static int s_workerCount = 8;
 
         private OPFSRangeReader(List<FileSystemFileHandle> handles, Blob blob, long[] starts)
         {
@@ -169,11 +242,11 @@ namespace SpawnDev.SpawnJS.Toolbox
 
         private async Task<Uint8Array> ReadInWorkerAsync(long[] offsets, int[]? counts, int each)
         {
-            var worker = GetWorker();
+            var worker = GetWorkers(_workers);
             if (!_openedInWorker)
             {
                 using var starts = new Float64Array(System.Array.ConvertAll(_starts, o => (double)o));
-                worker.PostMessage(new object[] { "open", _key, _handles.ToArray(), starts });
+                worker.PostMessage(new object[] { "open", _key, _handles.ToArray(), starts, _workers });
                 _openedInWorker = true;
             }
             int id = ++s_ids;
@@ -224,18 +297,37 @@ namespace SpawnDev.SpawnJS.Toolbox
             result.Set(bytes, pos);
         }
 
-        private static Worker GetWorker()
+        // The first worker, with at least count - 1 others connected to it
+        private static Worker GetWorkers(int count)
         {
-            if (s_worker != null) return s_worker;
             if (s_workerFailed) throw new NotSupportedException("The range reader's worker could not start");
+            if (s_workers.Count >= count) return s_workers[0];
             try
             {
-                var worker = QuickWorker.CreateWorkerFromJS(WorkerScript);
-                worker.OnMessage += OnWorkerMessage;
-                worker.OnError += OnWorkerError;
-                return s_worker = worker;
+                int first = s_workers.Count;
+                s_workers.AddRange(QuickWorker.CreateWorkersFromJS(WorkerScript, count - first));
+                for (int i = first; i < s_workers.Count; i++)
+                {
+                    var worker = s_workers[i];
+                    worker.OnError += OnWorkerError;
+                    if (i == 0) { worker.OnMessage += OnWorkerMessage; continue; }
+                    using var channel = new MessageChannel();
+                    using var hub = channel.Port1;
+                    using var kid = channel.Port2;
+                    worker.PostMessage(new object[] { "hub", hub }, new object[] { hub });
+                    s_workers[0].PostMessage(new object[] { "kid", kid }, new object[] { kid });
+                }
+                return s_workers[0];
             }
-            catch { s_workerFailed = true; throw; }
+            catch { StopWorkers(); throw; }
+        }
+
+        private static void StopWorkers()
+        {
+            s_workerFailed = true;
+            foreach (var worker in s_workers) { worker.Terminate(); worker.Dispose(); }
+            s_workers.Clear();
+            foreach (var done in new List<TaskCompletionSource<Uint8Array>>(s_pending.Values)) done.TrySetException(new NotSupportedException("The range reader's worker failed"));
         }
 
         private static void OnWorkerMessage(MessageEvent message)
@@ -251,18 +343,14 @@ namespace SpawnDev.SpawnJS.Toolbox
         private static void OnWorkerError(Event error)
         {
             using var _ = error;
-            s_workerFailed = true;
-            s_worker?.Terminate();
-            s_worker?.Dispose();
-            s_worker = null;
-            foreach (var done in new List<TaskCompletionSource<Uint8Array>>(s_pending.Values)) done.TrySetException(new NotSupportedException("The range reader's worker failed"));
+            StopWorkers();
         }
 
         private void CloseInWorker()
         {
             if (!_openedInWorker) return;
             _openedInWorker = false;
-            s_worker?.PostMessage(new object[] { "close", _key });
+            if (s_workers.Count > 0) s_workers[0].PostMessage(new object[] { "close", _key });
         }
 
         /// <summary>Closes the files (their locks go shortly after). Reads still running throw <see cref="ObjectDisposedException"/>.</summary>

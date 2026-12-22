@@ -5,8 +5,9 @@ All notable changes to SpawnDev.SpawnJS.
 ## SpawnDev.SpawnJS 3.0.17 - unreleased
 
 - **New `Toolbox.OPFSRangeReader`: many small byte ranges of one or more OPFS files in one call, the bytes staying in JS.** The files form one
-  address space (a model stored in parts), and a range may cross from one into the next. The ranges are read in a small worker through read-only
-  sync access handles; where that is not possible (no sync handles, a file locked by a writer, workers blocked) the reader uses blob slices, with
+  address space (a model stored in parts), and a range may cross from one into the next. The ranges are read in small workers through read-only
+  sync access handles, 8 of them unless `WorkerCount` says otherwise: a handle reads one range at a time, and a cold disk is only fast with several
+  reads to do. Where that is not possible (no sync handles, a file locked by a writer, workers blocked) the reader uses blob slices, with
   the same results. An open reader locks the files it has read against writers until it is disposed. For the Qwen4 n-gram table in ILGPU.ML.
 - **Fix: `OPFSSyncStream.Read(byte[], int, int)` and `Write(byte[], int, int)` ignored offset and count.** A read filled the whole array from index 0
   and a write put the whole array into the file. Only synchronous calls in a dedicated worker were affected (also through `OPFSStream` there).

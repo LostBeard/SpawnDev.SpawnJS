@@ -120,6 +120,38 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                 });
             }
 
+            await testAsync("OPFSRangeReader with 1, 3 and 16 workers, one file and many", async () =>
+            {
+                int was = OPFSRangeReader.WorkerCount;
+                try
+                {
+                    foreach (var sizes in new[] { new[] { 20000 }, new[] { 900, 0, 1100, 70, 3000, 1, 2500, 800, 4000, 333, 72, 5000, 640, 10, 77, 1234, 4321, 9, 600, 700 } })
+                    {
+                        foreach (int workers in new[] { 1, 3, 16 })
+                        {
+                            OPFSRangeReader.WorkerCount = workers;
+                            await WithFiles(sizes, async (_, files, all) =>
+                            {
+                                using var reader = await OPFSRangeReader.Open(files);
+                                var rnd = new Random(workers);
+                                var calls = new List<Task>();
+                                for (int t = 0; t < 12; t++)
+                                {
+                                    var offsets = new long[1 + rnd.Next(200)];
+                                    for (int i = 0; i < offsets.Length; i++) offsets[i] = rnd.Next(all.Length - 71);
+                                    calls.Add(Check(reader, all, offsets, null, 72, $"{workers} workers, {sizes.Length} files, call {t}"));
+                                    if (t % 3 == 0) await Task.WhenAll(calls);
+                                }
+                                await Task.WhenAll(calls);
+                                if (!reader.UsesSyncAccess) throw new Exception($"{workers} workers, {sizes.Length} files: fell back to slices");
+                            });
+                        }
+                    }
+                    await Throws<ArgumentOutOfRangeException>(() => { OPFSRangeReader.WorkerCount = 0; return Task.CompletedTask; }, "no workers");
+                }
+                finally { OPFSRangeReader.WorkerCount = was; }
+            });
+
             await testAsync("OPFSRangeReader falls back to slices when a writer holds a file, and Dispose releases its locks", async () =>
             {
                 await WithFiles(new[] { 5000, 5000 }, async (_, files, all) =>
@@ -156,14 +188,16 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                     var rnd = new Random(23);
                     long[] Rows(int n) { var o = new long[n]; for (int i = 0; i < n; i++) o[i] = rnd.Next(all.Length / 72) * 72L; return o; }
                     // off the record (the runner's default page) Chrome needs ~100 us a row, in a normal profile (--persistent) ~3 us
-                    foreach (bool sync in new[] { true, false })
+                    foreach (int workers in new[] { 1, 4, 8, 0 })
                     {
+                        bool sync = workers > 0;
                         OPFSRangeReader.SyncAccessEnabled = sync;
+                        if (sync) OPFSRangeReader.WorkerCount = workers;
                         try
                         {
                             using var reader = await OPFSRangeReader.Open(files);
                             var line = "";
-                            foreach (int n in sync ? new[] { 16, 16, 16, 4096, 4096 } : new[] { 16, 16, 2048 })
+                            foreach (int n in sync ? new[] { 16, 4096, 4096 } : new[] { 16, 16, 2048 })
                             {
                                 var rows = Rows(n);
                                 var sw = Stopwatch.StartNew();
@@ -171,9 +205,19 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                                 line += $" {n} rows {sw.Elapsed.TotalMilliseconds:F1} ms;";
                                 await Check(reader, all, rows, null, 72, $"{n} rows");
                             }
-                            Console.WriteLine($"[report] OPFSRangeReader, {(reader.UsesSyncAccess ? "sync handles in a worker" : "blob slices")}:{line}");
+                            // a language model's token: a few rows, over and over
+                            var token = new List<double>();
+                            for (int i = 0; i < 60; i++)
+                            {
+                                var rows = Rows(16);
+                                var sw = Stopwatch.StartNew();
+                                using (await reader.ReadRangesAsync(rows, 72)) { }
+                                token.Add(sw.Elapsed.TotalMilliseconds);
+                            }
+                            token.Sort();
+                            Console.WriteLine($"[report] OPFSRangeReader, {(reader.UsesSyncAccess ? $"sync handles in {workers} worker(s)" : "blob slices")}:{line} 16 rows, median of 60: {token[30]:F2} ms (worst {token[^1]:F1})");
                         }
-                        finally { OPFSRangeReader.SyncAccessEnabled = true; }
+                        finally { OPFSRangeReader.SyncAccessEnabled = true; OPFSRangeReader.WorkerCount = 8; }
                     }
                 });
             });
