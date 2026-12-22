@@ -2,6 +2,20 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
+## SpawnDev.SpawnJS 3.0.17 - unreleased
+
+- **New `Toolbox.OPFSRangeReader`: many small byte ranges of one or more OPFS files in one call, the bytes staying in JS.** The files form one
+  address space (a model stored in parts), and a range may cross from one into the next. The ranges are read in a small worker through read-only
+  sync access handles; where that is not possible (no sync handles, a file locked by a writer, workers blocked) the reader uses blob slices, with
+  the same results. An open reader locks the files it has read against writers until it is disposed. For the Qwen4 n-gram table in ILGPU.ML.
+- **Fix: `OPFSSyncStream.Read(byte[], int, int)` and `Write(byte[], int, int)` ignored offset and count.** A read filled the whole array from index 0
+  and a write put the whole array into the file. Only synchronous calls in a dedicated worker were affected (also through `OPFSStream` there).
+- **Fix: `ArrayBufferStream.Read(byte[], int, int)` applied the offset twice** (since the HeapView update of August): the bytes landed at 2 x offset, or
+  the read threw. **`Create<T>(data, offset)` of `ArrayBuffer`, `SharedArrayBuffer`, `DataView` and `Uint8Array` threw for every offset but 0.**
+- **Fix: `ArrayBuffer.Create<T>` returned an object that was already disposed** (both overloads, since the same update). **`DataView.Create<T>` and
+  `SharedArrayBuffer.Create<T>` always threw** (`slice is not a function`, `set is not a function`): `HeapView.CreateCopy` to these two types works now.
+- **Fix: `TypedArray.Read` / `Write` with a range outside the array** throw the `IndexOutOfRangeException` they only created before.
+
 ## SpawnDev.SpawnJS.Blazor 3.0.16 - 2026-12-18
 
 - **Built on SpawnDev.SpawnJS 3.0.16; no change of its own** (lockstep again after the 3.0.15 security release).

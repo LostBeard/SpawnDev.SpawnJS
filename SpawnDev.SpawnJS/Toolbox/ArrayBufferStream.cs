@@ -211,10 +211,10 @@ namespace SpawnDev.SpawnJS.Toolbox
             var end = _Position + byteCount;
             // get a source subarray view to copy from
             using var sourceSub = Source.SubArray(_Position, end);
-            // get a heap view of the destination in buffer using the offset and count
+            // get a heap view of the destination in buffer: it starts at offset
             using var heapView = HeapView.Create(new Memory<byte>(buffer, offset, count));
             // write the source subarray view to the destination
-            heapView.View.Set(sourceSub, offset);
+            heapView.View.Set(sourceSub);
             _Position = end;
             return byteCount;
         }

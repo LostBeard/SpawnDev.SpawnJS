@@ -13,6 +13,7 @@ using System.Text.RegularExpressions;
 //   dotnet run --project SpawnJS.TestRunner -- --nocodecs         the suite with every POCO by reflection, not generated codecs
 //   dotnet run --project SpawnJS.TestRunner -- --trimmed          the suite against a Release PUBLISH of the demo (trimmed)
 //   dotnet run --project SpawnJS.TestRunner -- --bench <case> --profile   CPU profile of the run, self time by function
+//   dotnet run --project SpawnJS.TestRunner -- --persistent       a normal (temporary) profile, OPFS on disk and not in memory; and with SharedArrayBuffer
 //   dotnet run --project SpawnJS.TestRunner -- --blazor           PUBLISHED SpawnDev.SpawnJS.Blazor.Demo: ElementReference.As<T>()
 //
 // Exit code is the number of failed tests, so it is usable as a gate.
@@ -27,6 +28,7 @@ var profile = false;
 var noCodecs = false;
 var blazor = false;
 var trimmed = false;
+var persistent = false;
 for (var i = 0; i < args.Length; i++)
 {
     switch (args[i])
@@ -35,6 +37,7 @@ for (var i = 0; i < args.Length; i++)
         case "--verbose": verbose = true; break;
         case "--bench": bench = true; break;
         case "--twin": twin = true; break;
+        case "--persistent": persistent = true; break;
         case "--profile": profile = true; break;
         case "--nocodecs": noCodecs = true; break;
         case "--blazor": blazor = true; break;
@@ -43,7 +46,7 @@ for (var i = 0; i < args.Length; i++)
         case "--filter": filter = ++i < args.Length ? args[i] : ""; break;
         case "-h":
         case "--help":
-            Console.WriteLine("usage: [filter] [--filter <text>] [--headed] [--verbose] [--url <url>] [--bench] [--twin] [--profile] [--nocodecs] [--blazor] [--trimmed]");
+            Console.WriteLine("usage: [filter] [--filter <text>] [--headed] [--verbose] [--url <url>] [--bench] [--twin] [--profile] [--nocodecs] [--blazor] [--trimmed] [--persistent]");
             return 0;
         default:
             if (!args[i].StartsWith("-")) filter = args[i];
@@ -101,7 +104,7 @@ try
     if (twin) target = $"{url.TrimEnd('/')}/twin.html";
     // --nocodecs: the same suite with the generated POCO codecs switched off - both must pass
     if (noCodecs) target += (target.Contains('?') ? "&" : "?") + "nocodecs";
-    return await RunAsync(target, headed, verbose, profile);
+    return await RunAsync(target, headed, verbose, profile, persistent);
 }
 finally
 {
@@ -218,24 +221,66 @@ static async Task<(Process?, string)> StartServerAsync(string demoProject)
     // "App url:" is what a SpawnJS console-style host prints; "Now listening on:" is what the
     // WebAssembly SDK dev server prints. Accept either so the harness works with both hosts.
     var appUrl = new Regex(@"(?:App url|Now listening on):\s*(http://\S+)", RegexOptions.IgnoreCase);
+    var output = new List<string>();
+    void Keep(string? line)
+    {
+        if (line == null) return;
+        lock (output) output.Add(line);
+    }
     process.OutputDataReceived += (_, e) =>
     {
+        Keep(e.Data);
         if (e.Data == null) return;
         var match = appUrl.Match(e.Data);
         if (match.Success) urlFound.TrySetResult(match.Groups[1].Value.TrimEnd('/'));
     };
+    process.ErrorDataReceived += (_, e) => Keep(e.Data);
     process.BeginOutputReadLine();
     process.BeginErrorReadLine();
 
-    var completed = await Task.WhenAny(urlFound.Task, Task.Delay(TimeSpan.FromMinutes(3)));
+    // a failed build ends the process: report it now, with its errors, instead of waiting for a url that cannot come
+    var completed = await Task.WhenAny(urlFound.Task, process.WaitForExitAsync(), Task.Delay(TimeSpan.FromMinutes(3)));
+    if (completed != urlFound.Task)
+    {
+        Console.Error.WriteLine(process.HasExited ? $"dotnet run exited with {process.ExitCode} before it served the demo:" : "no app url after 3 minutes; last output:");
+        lock (output)
+        {
+            var errors = output.Where(l => l.Contains(": error ")).Distinct().ToList();
+            foreach (var line in errors.Count > 0 ? errors : output.TakeLast(20)) Console.Error.WriteLine("  " + line);
+        }
+    }
     return (process, completed == urlFound.Task ? urlFound.Task.Result : "");
 }
 
-static async Task<int> RunAsync(string url, bool headed, bool verbose, bool profile)
+static async Task<int> RunAsync(string url, bool headed, bool verbose, bool profile, bool persistent)
+{
+    if (!persistent) return await RunInAsync(url, headed, verbose, profile, "");
+    var profileDir = Directory.CreateTempSubdirectory("spawnjs-tests-").FullName;
+    try { return await RunInAsync(url, headed, verbose, profile, profileDir); }
+    finally
+    {
+        // Chrome lets go of its files a moment after it closed
+        for (var tries = 0; Directory.Exists(profileDir); tries++)
+        {
+            try { Directory.Delete(profileDir, true); }
+            catch when (tries < 20) { await Task.Delay(250); }
+            catch (Exception ex) { Console.Error.WriteLine($"could not delete {profileDir}: {ex.Message}"); break; }
+        }
+    }
+}
+
+// profileDir "": Playwright's default page, off the record: its OPFS lives in memory. Otherwise a normal profile in that directory.
+static async Task<int> RunInAsync(string url, bool headed, bool verbose, bool profile, string profileDir)
 {
     using var playwright = await Playwright.CreateAsync();
-    await using var browser = await LaunchAsync(playwright, headed);
-    var page = await browser.NewPageAsync();
+    await using var context = profileDir == "" ? null
+        : await playwright.Chromium.LaunchPersistentContextAsync(profileDir, new BrowserTypeLaunchPersistentContextOptions
+        {
+            Headless = !headed, Channel = "chrome",
+            Args = new[] { "--enable-features=SharedArrayBuffer" }, // the demo page is not cross-origin isolated
+        });
+    await using var browser = context == null ? await LaunchAsync(playwright, headed) : null;
+    var page = context != null ? await context.NewPageAsync() : await browser!.NewPageAsync();
     // A CDP virtual authenticator, so the WebAuthn cases run real create() / get() ceremonies without a person:
     // a platform (internal) CTAP2 device with resident keys and user verification that always passes.
     var webAuthn = await page.Context.NewCDPSessionAsync(page);

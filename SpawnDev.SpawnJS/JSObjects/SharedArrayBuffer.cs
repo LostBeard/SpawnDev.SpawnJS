@@ -89,7 +89,7 @@ namespace SpawnDev.SpawnJS.JSObjects
         /// <returns></returns>
         public static SharedArrayBuffer Create<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>(T[] data, int offset = 0) where T : struct
         {
-            return HeapView.CreateCopy<T, SharedArrayBuffer>(new Memory<T>(data, offset, data.Length));
+            return HeapView.CreateCopy<T, SharedArrayBuffer>(new Memory<T>(data, offset, data.Length - offset));
         }
         /// <summary>
         /// Returns a copy of the struct array as a new SharedArrayBuffer

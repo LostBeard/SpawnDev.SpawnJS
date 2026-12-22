@@ -1187,7 +1187,7 @@
                         var uint8ArrayHeap = new Uint8Array(heapViewInfo.buffer, heapViewInfo.offset, length);
                         value = new globalThis.SharedArrayBuffer(length);
                         var uint8ArrayDest = new Uint8Array(value);
-                        value.set(uint8ArrayHeap);
+                        uint8ArrayDest.set(uint8ArrayHeap);
                     } else {
                         // can't get a live SharedArrayBuffer view of the heap
                         throw new Error('Cannot get a live SharedArrayBuffer view of the heap');
@@ -1195,7 +1195,10 @@
                 } else {
                     // ArrayBufferView (TypedArray or DataView)
                     var liveView = new heapViewInfo.ctor(heapViewInfo.buffer, heapViewInfo.offset, length);
-                    value = heapViewInfo.copy ? liveView.slice() : liveView;
+                    if (!heapViewInfo.copy) value = liveView;
+                    else if (liveView.slice) value = liveView.slice();
+                    // a DataView has no slice(): copy its bytes
+                    else value = new heapViewInfo.ctor(heapViewInfo.buffer.slice(heapViewInfo.offset, heapViewInfo.offset + liveView.byteLength));
                 }
                 // copies do not get (or need) their view refreshed as it will not detach
                 if (!heapViewInfo.copy) value._heapViewInfo = heapViewInfo;

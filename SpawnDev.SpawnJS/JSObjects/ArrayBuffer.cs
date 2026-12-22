@@ -93,8 +93,7 @@ namespace SpawnDev.SpawnJS.JSObjects
         /// <returns></returns>
         public static ArrayBuffer Create<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>(T[] data, int offset = 0) where T : struct
         {
-            using var heapView = HeapView.CreateCopy<T, ArrayBuffer>(new Memory<T>(data, offset, data.Length));
-            return heapView;
+            return HeapView.CreateCopy<T, ArrayBuffer>(new Memory<T>(data, offset, data.Length - offset));
         }
         /// <summary>
         /// Returns a copy of the struct array as a new ArrayBuffer
@@ -106,8 +105,7 @@ namespace SpawnDev.SpawnJS.JSObjects
         /// <returns></returns>
         public static ArrayBuffer Create<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>(T[] data, int offset, int length) where T : struct
         {
-            using var heapView = HeapView.CreateCopy<T, ArrayBuffer>(new Memory<T>(data, offset, length));
-            return heapView;
+            return HeapView.CreateCopy<T, ArrayBuffer>(new Memory<T>(data, offset, length));
         }
         /// <summary>
         /// Returns a copy of the Javascript ArrayBuffer as a .Net byte[]

@@ -220,6 +220,8 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
             // Wrapper behaviour against the live browser API rather than the marshaller graph; async, so
             // it takes TestAsync instead of Test.
             await FileSystemHandleTests.Run(TestAsync);
+            await OPFSRangeReaderTests.Run(TestAsync);
+            await ArrayOffsetTests.Run(TestAsync);
             await StreamPipeThroughTests.Run(TestAsync);
             await EventWrapperTests.Run(TestAsync);
             await FormElementTests.Run(TestAsync);

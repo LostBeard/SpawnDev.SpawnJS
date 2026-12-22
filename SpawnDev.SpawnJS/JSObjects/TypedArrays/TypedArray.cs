@@ -337,10 +337,10 @@ namespace SpawnDev.SpawnJS.JSObjects
         /// <exception cref="NotImplementedException"></exception>
         public void Write<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>(T[] srcData, long destByteOffset, long srcOffset, long length) where T : struct
         {
-            if (destByteOffset < 0) new IndexOutOfRangeException(nameof(destByteOffset));
+            if (destByteOffset < 0) throw new IndexOutOfRangeException(nameof(destByteOffset));
             if (length == 0) return;
             var lengthMax = srcData.Length - srcOffset;
-            if (srcOffset < 0 || length > lengthMax) new IndexOutOfRangeException();
+            if (srcOffset < 0 || length > lengthMax) throw new IndexOutOfRangeException();
             var tSize = Marshal.SizeOf<T>();
             var bytesToCopy = length * tSize;
             var bytesMax = ByteLength - destByteOffset;
@@ -361,7 +361,7 @@ namespace SpawnDev.SpawnJS.JSObjects
         /// <returns></returns>
         public long Read<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>(long srcByteOffset, T[] buffer, long offset, long count) where T : struct
         {
-            if (srcByteOffset < 0) new IndexOutOfRangeException(nameof(srcByteOffset));
+            if (srcByteOffset < 0) throw new IndexOutOfRangeException(nameof(srcByteOffset));
             var tSize = Marshal.SizeOf<T>();
             var bytesMax = ByteLength - srcByteOffset;
             if (bytesMax <= 0) return 0;

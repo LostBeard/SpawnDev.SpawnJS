@@ -474,7 +474,7 @@ namespace SpawnDev.SpawnJS.WebWorkers.OPFS
             _syncAccessHandle.Truncate(value);
         }
         /// <inheritdoc/>
-        public override void Write(byte[] buffer, int offset, int count) => Write(buffer);
+        public override void Write(byte[] buffer, int offset, int count) => Write(new ReadOnlySpan<byte>(buffer, offset, count));
         /// <inheritdoc/>
         public override void WriteUint8Array(Uint8Array data)
         {
@@ -483,7 +483,7 @@ namespace SpawnDev.SpawnJS.WebWorkers.OPFS
             _position += byteCount;
         }
         /// <inheritdoc/>
-        public override int Read(byte[] buffer, int offset, int count) => Read(buffer);
+        public override int Read(byte[] buffer, int offset, int count) => Read(new Span<byte>(buffer, offset, count));
         /// <inheritdoc/>
         public override int Read(Span<byte> buffer)
         {
