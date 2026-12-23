@@ -212,6 +212,39 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                     finally { OPFSRangeReader.WorkerCount = was; OPFSRangeReader.ReadOnlyHandlesEnabled = true; }
                 });
 
+            await testAsync("OPFSRangeReader starts in any file where a handle locks its file for everyone", async () =>
+            {
+                // as in Safari and Firefox, which know no read-only handles: a file is open in the one worker it belongs to, also when the first range a reader ever gets lies in another worker's file (Data, 2026-12-23)
+                OPFSRangeReader.ReadOnlyHandlesEnabled = false;
+                try
+                {
+                    var sizes = new int[24]; for (int i = 0; i < sizes.Length; i++) sizes[i] = 700 + 13 * i;
+                    await WithFiles(sizes, async (_, files, all) =>
+                    {
+                        foreach (int first in new[] { 1, 3, 7, 8, 11, 23, 0 })
+                            foreach (bool shared in new[] { true, false })
+                            {
+                                long at = 0; for (int i = 0; i < first; i++) at += sizes[i];
+                                using (var reader = await OPFSRangeReader.Open(files))
+                                {
+                                    string what = $"first range in file {first}, shared {shared}";
+                                    await Check(reader, all, new[] { at + 5, 0, all.Length - 300, at + 100, 9000 }, null, 300, what, shared);
+                                    await Check(reader, all, new[] { 4000L, at, 12000 }, new[] { 2500, 600, 1800 }, 0, what + ", then others", shared);
+                                    if (!reader.UsesSyncAccess) throw new Exception($"{what}: fell back to slices");
+                                }
+                                // its locks go a moment after Dispose, and the next reader wants the same files
+                                foreach (int f in new[] { 0, first, 23 })
+                                    for (int tries = 0; ; tries++)
+                                    {
+                                        try { using var w = await files[f].CreateWritable(); await w.Abort(); break; }
+                                        catch when (tries < 40) { await Task.Delay(25); }
+                                    }
+                            }
+                    });
+                }
+                finally { OPFSRangeReader.ReadOnlyHandlesEnabled = true; }
+            });
+
             await testAsync("OPFSRangeReader into shared memory fails as a whole when one worker cannot read its part", async () =>
             {
                 foreach (int bad in new[] { 0, 1, 5 })      // also a file of the first worker, which reads for itself

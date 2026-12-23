@@ -51,7 +51,7 @@ namespace SpawnDev.SpawnJS.Toolbox
                 const n = offsets.length, each = typeof counts === 'number' ? counts : -1, starts = r.starts, nFiles = r.files.length;
                 const workers = Math.min(r.workers, kids.length + 1);
                 // file f belongs to worker f % workers; with fewer files than workers, to every worker w with w % files = f, in turn
-                if (nFiles < workers && !shares && !r.alone) handleOf(r, 0);    // the browser asks for the mode during the call, or it does not know it
+                if (nFiles < workers && (r.alone || !shares)) handleOf(r, 0);    // the browser asks for the mode during the call, or it does not know it
                 const spread = nFiles < workers && shares && !r.alone, turn = spread ? new Int32Array(nFiles) : null;
                 const parts = Array.from({ length: workers }, () => ({ files: [], ats: [], counts: [], to: [], bytes: 0 }));
                 let pos = 0;
@@ -91,7 +91,8 @@ namespace SpawnDev.SpawnJS.Toolbox
                 const n = offsets.length, each = typeof counts === 'number' ? counts : -1, starts = r.starts, nFiles = r.files.length;
                 const workers = Math.min(r.workers, kids.length + 1);
                 const fileOf = at => { let f = 0, hi = nFiles - 1; while (f < hi) { const mid = (f + hi + 1) >> 1; if (starts[mid] <= at) f = mid; else hi = mid - 1; } return f; };
-                if (!r.alone && !shares) handleOf(r, fileOf(offsets[0]));      // the browser asks for the mode during the call, or it does not know it
+                // the browser asks for the mode during the call, or it does not know it: then this handle locks its file, so it has to be a file of this worker's own
+                if (r.alone || !shares) handleOf(r, 0);
                 const inTurn = shares && !r.alone;
                 const parts = Array.from({ length: workers }, () => ({ files: [], ats: [], counts: [], to: [] }));
                 let pos = 0, turn = 0;
