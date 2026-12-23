@@ -2,6 +2,17 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
+## SpawnDev.SpawnJS 3.0.18 - not released yet
+
+- **New: `OPFSRangeReader.ReadRangesAsync(offsets, count, shared: true)` reads into shared memory.** The result is a `Uint8Array` over a
+  `SharedArrayBuffer` of its own, and every worker reads straight into its places there; nothing is collected and copied. For large ranges that is
+  several times faster (40 ranges of 0.45 MB in the system's cache, Chrome: about 4 ms instead of 12). `CanShare` says whether shared reads get it:
+  on a cross-origin isolated page while the reader is on sync handles; otherwise the result is an ordinary array. Some browser functions refuse
+  shared memory (`TextDecoder.decode`, `new Blob`, `crypto.subtle.digest` and others, see the method's documentation). The calls without `shared` are
+  unchanged. For the experts of Qwen4 in ILGPU.ML.
+- **New: `OPFSRangeReader.ReadOnlyHandlesEnabled = false`** opens files the way Safari and Firefox do, where a sync handle locks its file for every other
+  worker (to compare, or for tests).
+
 ## SpawnDev.SpawnJS.Blazor 3.0.17 - 2026-12-22
 
 - **Built on SpawnDev.SpawnJS 3.0.17; no change of its own.**
