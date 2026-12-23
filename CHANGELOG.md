@@ -2,7 +2,11 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
-## SpawnDev.SpawnJS 3.0.18 - not released yet
+## SpawnDev.SpawnJS.Blazor 3.0.18 - 2026-12-23
+
+- **Built on SpawnDev.SpawnJS 3.0.18; no change of its own.**
+
+## SpawnDev.SpawnJS 3.0.18 - 2026-12-23
 
 - **Fix: reading, returning or calling a callable object whose prototype was replaced threw `bind is not a function`.** The tokenizers, processors,
   models and pipelines of Transformers.js are such objects: functions made with `Object.setPrototypeOf(fn, SomeClass.prototype)`. They have neither

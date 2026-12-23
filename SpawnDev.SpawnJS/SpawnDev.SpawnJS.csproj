@@ -6,8 +6,8 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>True</AllowUnsafeBlocks>
-		<Version>3.0.17</Version>
-		<PackageReleaseNotes>v3.0.17 - OPFSRangeReader (many small ranges of OPFS files, bytes stay in JS); fixes: OPFSSyncStream and ArrayBufferStream offsets, Create(data, offset) of ArrayBuffer / SharedArrayBuffer / DataView / Uint8Array. Full history: CHANGELOG.md</PackageReleaseNotes>
+		<Version>3.0.18</Version>
+		<PackageReleaseNotes>v3.0.18 - Fix: callable objects whose prototype was replaced (the tokenizers, models and pipelines of Transformers.js) can be read, returned and called. OPFSRangeReader: reads into shared memory on request, more than twice as fast for large ranges. Full history: CHANGELOG.md</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>
