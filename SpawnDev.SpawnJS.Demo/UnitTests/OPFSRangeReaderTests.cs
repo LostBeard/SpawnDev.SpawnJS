@@ -53,9 +53,18 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
             }
         }
 
-        static async Task Check(OPFSRangeReader reader, byte[] all, long[] offsets, int[]? counts, int each, string what)
+        static async Task Check(OPFSRangeReader reader, byte[] all, long[] offsets, int[]? counts, int each, string what, bool? shared = null)
         {
-            using var got = counts == null ? await reader.ReadRangesAsync(offsets, each) : await reader.ReadRangesAsync(offsets, counts);
+            using var got = shared is bool s ? (counts == null ? await reader.ReadRangesAsync(offsets, each, s) : await reader.ReadRangesAsync(offsets, counts, s))
+                : counts == null ? await reader.ReadRangesAsync(offsets, each) : await reader.ReadRangesAsync(offsets, counts);
+            Compare(got, all, offsets, counts, each, what);
+            if (shared is bool wanted && got.Length > 0 && IsShared(got) != (wanted && reader.CanShare)) throw new Exception($"{what}: shared {wanted}, CanShare {reader.CanShare}, the result is {(IsShared(got) ? "" : "not ")}shared");
+        }
+
+        static bool IsShared(Uint8Array array) => array.JSRef!.Get<string>("buffer.constructor.name") == "SharedArrayBuffer";
+
+        static void Compare(Uint8Array got, byte[] all, long[] offsets, int[]? counts, int each, string what)
+        {
             var bytes = got.ReadBytes();
             int pos = 0;
             for (int i = 0; i < offsets.Length; i++)
@@ -152,6 +161,84 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                 finally { OPFSRangeReader.WorkerCount = was; }
             });
 
+            // the runner's default page has no SharedArrayBuffer: there every one of these reads has to give an ordinary array. With --persistent it has one, and they are shared: the [report] line says which way ran
+            foreach (bool alone in new[] { false, true })
+                await testAsync($"OPFSRangeReader into shared memory gives the bytes of the ordinary way{(alone ? ", a file open in one worker only" : "")}", async () =>
+                {
+                    int was = OPFSRangeReader.WorkerCount;
+                    OPFSRangeReader.ReadOnlyHandlesEnabled = !alone;
+                    try
+                    {
+                        foreach (var sizes in new[] { new[] { 30000 }, new[] { 1000, 0, 777, 1, 4096, 72 }, new[] { 900, 0, 1100, 70, 3000, 1, 2500, 800, 4000, 333, 72, 5000, 640, 10, 77, 1234, 4321, 9, 600, 700 } })
+                            foreach (int workers in new[] { 1, 3, 16 })
+                            {
+                                OPFSRangeReader.WorkerCount = workers;
+                                string what = $"{sizes.Length} file(s), {workers} worker(s)";
+                                await WithFiles(sizes, async (_, files, all) =>
+                                {
+                                    using var reader = await OPFSRangeReader.Open(files);
+                                    if (reader.CanShare != JS.Has("SharedArrayBuffer")) throw new Exception($"CanShare {reader.CanShare} where SharedArrayBuffer is {(JS.Has("SharedArrayBuffer") ? "" : "not ")}there");
+                                    if (workers == 1 && sizes.Length == 1) Console.WriteLine($"[report] OPFSRangeReader into shared memory: the {(reader.CanShare ? "SHARED" : "ordinary")} way runs here");
+                                    var rnd = new Random(workers + sizes.Length);
+                                    // one call kept while others run: nothing may write to it later
+                                    var keptAt = new long[] { 5, all.Length - 500, 300 };
+                                    using var kept = await reader.ReadRangesAsync(keptAt, 500, true);
+                                    var calls = new List<Task>();
+                                    for (int t = 0; t < 16; t++)
+                                    {
+                                        int n = 1 + rnd.Next(t % 4 == 0 ? 120 : 12), each = rnd.Next(1, 400);
+                                        var counts = t % 2 == 0 ? null : new int[n];
+                                        var offsets = new long[n];
+                                        for (int i = 0; i < n; i++)
+                                        {
+                                            if (counts != null) counts[i] = rnd.Next(4) == 0 ? 0 : rnd.Next(3000);
+                                            offsets[i] = rnd.Next(all.Length - (counts == null ? each : counts[i]) + 1);
+                                        }
+                                        calls.Add(Check(reader, all, offsets, counts, each, $"{what}, call {t}", t % 5 != 4));      // now and then the ordinary way between them
+                                        if (t % 6 == 5) await Task.WhenAll(calls);
+                                    }
+                                    await Task.WhenAll(calls);
+                                    // to the end of a file, over the border into the next, a range of nothing first, last and alone
+                                    long border = sizes[0];
+                                    await Check(reader, all, new[] { border - 100, border - 1, all.Length, 0 }, new[] { 100, all.Length > border ? 2 : 1, 0, all.Length }, 0, $"{what}, borders", true);
+                                    await Check(reader, all, new[] { border }, new[] { 0 }, 0, $"{what}, a range of nothing", true);
+                                    await Check(reader, all, System.Array.Empty<long>(), null, 72, $"{what}, no ranges", true);
+                                    await Throws<ArgumentOutOfRangeException>(() => reader.ReadRangesAsync(new long[] { 0, all.Length - 71 }, 72, true), "a range past the end");
+                                    Compare(kept, all, keptAt, null, 500, $"{what}, an earlier result after all the others");
+                                    if (!reader.UsesSyncAccess) throw new Exception($"{what}: fell back to slices");
+                                });
+                            }
+                    }
+                    finally { OPFSRangeReader.WorkerCount = was; OPFSRangeReader.ReadOnlyHandlesEnabled = true; }
+                });
+
+            await testAsync("OPFSRangeReader into shared memory fails as a whole when one worker cannot read its part", async () =>
+            {
+                foreach (int bad in new[] { 0, 1, 5 })      // also a file of the first worker, which reads for itself
+                    await WithFiles(new[] { 9000, 9000, 9000, 9000, 9000, 9000 }, async (_, files, all) =>
+                    {
+                        using var reader = await OPFSRangeReader.Open(files);
+                        using (var w = await files[bad].CreateWritable()) { await w.Write(new byte[10]); await w.Close(); }      // shorter than when the reader looked
+                        var offsets = new long[24]; for (int i = 0; i < offsets.Length; i++) offsets[i] = i * 9000L / 4 + 50;
+                        var read = Throws<Exception>(async () => { using var got = await reader.ReadRangesAsync(offsets, 2000, true); }, $"file {bad} changed, a read over all files");
+                        if (await Task.WhenAny(read, Task.Delay(10000)) != read) throw new Exception($"file {bad} changed: the read does not end");
+                        await read;
+                    });
+            });
+
+            await testAsync("OPFSRangeReader into shared memory falls back to slices when a writer holds a file", async () =>
+            {
+                await WithFiles(new[] { 5000, 5000 }, async (_, files, all) =>
+                {
+                    using var reader = await OPFSRangeReader.Open(files);
+                    using var writable = await files[1].CreateWritable();
+                    await Check(reader, all, new long[] { 10, 4000, 200 }, null, 72, "the file that is not locked", true);
+                    await Check(reader, all, new long[] { 10, 4990, 6000, 7000, 300 }, null, 72, "into the locked file", true);
+                    if (reader.UsesSyncAccess || reader.CanShare) throw new Exception("still on sync handles with a locked file: this case did not test the fallback");
+                    await writable.Abort();
+                });
+            });
+
             await testAsync("OPFSRangeReader falls back to slices when a writer holds a file, and Dispose releases its locks", async () =>
             {
                 await WithFiles(new[] { 5000, 5000 }, async (_, files, all) =>
@@ -176,6 +263,38 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                         try { using var w = await files[0].CreateWritable(); await w.Abort(); break; }
                         catch when (tries < 20) { await Task.Delay(50); }
                     }
+                });
+            });
+
+            await testAsync("OPFSRangeReader report: 0.45 MB ranges of 12 x 8 MB, collected and into shared memory", async () =>
+            {
+                var sizes = new int[12]; System.Array.Fill(sizes, 1 << 23);
+                await WithFiles(sizes, async (_, files, all) =>
+                {
+                    const int count = 471040;
+                    using var reader = await OPFSRangeReader.Open(files);
+                    var rnd = new Random(31);
+                    var line = "";
+                    foreach (int n in new[] { 1, 5, 40 })
+                        foreach (int over in new[] { 1, 8 })
+                        {
+                            line += $" {n} in {over} file(s)";
+                            foreach (bool shared in new[] { false, true })
+                            {
+                                var ms = new List<double>();
+                                for (int t = 0; t < 14; t++)
+                                {
+                                    var at = new long[n]; for (int i = 0; i < n; i++) at[i] = (long)(i % over) * sizes[0] + rnd.Next(sizes[0] - count);
+                                    var sw = Stopwatch.StartNew();
+                                    using (await reader.ReadRangesAsync(at, count, shared)) { }
+                                    if (t > 2) ms.Add(sw.Elapsed.TotalMilliseconds);
+                                }
+                                ms.Sort();
+                                line += $" {ms[ms.Count / 2]:F2}{(shared ? "" : " /")}";
+                            }
+                            line += ";";
+                        }
+                    Console.WriteLine($"[report] OPFSRangeReader, ranges of 0.45 MB, ms a call, median of 11, collected / {(reader.CanShare ? "shared" : "asked for shared, the page has none")}:{line}");
                 });
             });
 
