@@ -262,7 +262,7 @@ namespace SpawnDev.SpawnJS.Toolbox
 
         /// <summary>
         /// <see cref="ReadRangesAsync(long[], int)"/>, on request into shared memory: every worker reads straight into its places in the result, nothing is
-        /// collected and copied. For large ranges that is several times faster (40 ranges of 0.45 MB in the system's cache, Chrome: about 5 ms instead of 12).
+        /// collected and copied. For large ranges that is more than twice as fast (40 ranges of 0.45 MB in the system's cache, Chrome: about 5 ms instead of 12).
         /// </summary>
         /// <param name="offsets">Byte offsets into the files as one address space, in any order.</param>
         /// <param name="count">The bytes to read at each offset.</param>

@@ -6,7 +6,7 @@ All notable changes to SpawnDev.SpawnJS.
 
 - **New: `OPFSRangeReader.ReadRangesAsync(offsets, count, shared: true)` reads into shared memory.** The result is a `Uint8Array` over a
   `SharedArrayBuffer` of its own, and every worker reads straight into its places there; nothing is collected and copied. For large ranges that is
-  several times faster (40 ranges of 0.45 MB in the system's cache, Chrome: about 5 ms instead of 12). `CanShare` says whether shared reads get it:
+  more than twice as fast (40 ranges of 0.45 MB in the system's cache, Chrome: about 5 ms instead of 12). `CanShare` says whether shared reads get it:
   on a cross-origin isolated page while the reader is on sync handles; otherwise the result is an ordinary array. Some browser functions refuse
   shared memory (`TextDecoder.decode`, `new Blob`, `crypto.subtle.digest` and others, see the method's documentation). The calls without `shared` are
   unchanged. For the experts of Qwen4 in ILGPU.ML.
