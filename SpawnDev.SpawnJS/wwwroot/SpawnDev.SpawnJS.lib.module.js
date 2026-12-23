@@ -785,12 +785,13 @@
             var obj = SpawnJSInterop.spawnJSObjectGet(sjsId);
             var pathInfo = SpawnJSInterop.pathObjectInfo(obj, key);
             if (pathInfo.shortCircuit) return ret;
-            if (typeof pathInfo.target === 'function') {
-                ret = pathInfo.target.bind(pathInfo.parent);
-            } else {
-                ret = pathInfo.target;
-            }
-            return ret;
+            return SpawnJSInterop._bound(pathInfo.target, pathInfo.parent);
+        }
+        // A function is handed out bound to the object it was read from. A callable object whose prototype was replaced (the
+        // tokenizers, models and pipelines of Transformers.js) has no bind, and a bound copy would lack its members: it is
+        // handed out itself.
+        static _bound(value, parent) {
+            return typeof value === 'function' && typeof value.bind === 'function' ? value.bind(parent) : value;
         }
         // set property
         // InteropCall (dispatched through the call tape)
@@ -942,11 +943,8 @@
             var obj = SpawnJSInterop.spawnJSObjectGet(sjsId);
             var pathInfo = SpawnJSInterop.pathObjectInfo(obj, key);
             if (pathInfo.shortCircuit) return ret;
-            var ret = pathInfo.target.apply(pathInfo.parent, args);
-            if (typeof ret === 'function') {
-                ret = ret.bind(pathInfo.parent);
-            }
-            return ret;
+            // Reflect.apply: such a callable object has no apply either (see _bound)
+            return SpawnJSInterop._bound(Reflect.apply(pathInfo.target, pathInfo.parent, args ?? []), pathInfo.parent);
         }
         // call a property
         // InteropCall
@@ -957,11 +955,8 @@
             var obj = SpawnJSInterop.spawnJSObjectGet(sjsId);
             var pathInfo = SpawnJSInterop.pathObjectInfo(obj, key);
             if (pathInfo.shortCircuit) return ret;
-            var ret = pathInfo.target.apply(pathInfo.parent, args);
-            if (typeof ret === 'function') {
-                ret = ret.bind(pathInfo.parent);
-            }
-            return ret;
+            // Reflect.apply: such a callable object has no apply either (see _bound)
+            return SpawnJSInterop._bound(Reflect.apply(pathInfo.target, pathInfo.parent, args ?? []), pathInfo.parent);
         }
         // useful when .Net Wasm wants to clonme a JSObjectReference or simply convert from one type to another
         // InteropCall

@@ -152,6 +152,14 @@
 
         // ---- fixtures: values only Javascript can create ----
         static undefinedValue() { return undefined; }
+        // a callable object that is no Function: its prototype was replaced (how Transformers.js builds tokenizers and pipelines)
+        static callableObject() {
+            class Greeter { hi() { return 'hi ' + this.name; } }
+            var greeter = Object.setPrototypeOf(function (what) { return what + '!'; }, Greeter.prototype);
+            Object.defineProperty(greeter, 'name', { value: 'you' });
+            return greeter;
+        }
+        static callableObjectHolder() { return { greeter: SpawnJSTests.callableObject(), make() { return this.greeter; }, count: 3, counter() { return this.count; } }; }
         static nullValue() { return null; }
         static numberFrom(str) { return Number(str); }
         static bigIntFrom(str) { return BigInt(str); }

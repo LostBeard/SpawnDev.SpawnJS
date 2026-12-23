@@ -1653,6 +1653,28 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                 AssertEqual(JS.Call<SpawnJSObjectReference?>("SpawnJSTests.undefinedValue"), null, "JS undefined must read as a null reference");
                 AssertEqual(JS.Get<SpawnJSObjectReference?>("__mt_missing"), null, "an absent property must read as a null reference");
             });
+
+            // no bind and no apply on it: reading, returning and calling it threw "pathInfo.target.bind is not a function" (Nog,
+            // SpawnJS.TransformersJS, 2026-12-23)
+            Test("SpawnJSObjectReferenceMarshaller.CallableObjectWithReplacedPrototype", () =>
+            {
+                using var holder = JS.Call<SpawnJSObjectReference>("SpawnJSTests.callableObjectHolder")!;
+                JS.Set(K, holder);
+                using var read = JS.Get<SpawnJSObjectReference>(K + ".greeter")!;
+                AssertEqual(read.Call<string>("hi"), "hi you", "a member of the object that was read");
+                using var returned = holder.Call<SpawnJSObjectReference>("make")!;
+                AssertEqual(returned.Call<string>("hi"), "hi you", "a member of the object that a call returned");
+                using var applied = holder.CallApply<SpawnJSObjectReference>("make", null)!;
+                AssertEqual(applied.Call<string>("hi"), "hi you", "a member of the object that CallApply returned");
+                Assert(JS.Call<SpawnJSObjectReference, SpawnJSObjectReference, bool>("SpawnJSTests.same", read, returned), "both must be the same Javascript object");
+                AssertEqual(JS.Call<string, string>(K + ".greeter", "hello"), "hello!", "calling the object itself");
+                AssertEqual(JS.CallApply<string>(K + ".greeter", new object[] { "hello" }), "hello!", "calling the object itself with CallApply");
+                // an ordinary function stays bound to the object it was read from
+                using var counter = JS.Get<SpawnJSObjectReference>(K + ".counter")!;
+                JS.Set("__mt_counter", counter);
+                AssertEqual(JS.Call<int>("__mt_counter"), 3, "a function read from an object keeps that object as this");
+                JS.Delete("__mt_counter");
+            });
         }
 
         // ==========================================================================================

@@ -4,6 +4,10 @@ All notable changes to SpawnDev.SpawnJS.
 
 ## SpawnDev.SpawnJS 3.0.18 - not released yet
 
+- **Fix: reading, returning or calling a callable object whose prototype was replaced threw `bind is not a function`.** The tokenizers, processors,
+  models and pipelines of Transformers.js are such objects: functions made with `Object.setPrototypeOf(fn, SomeClass.prototype)`. They have neither
+  `bind` nor `apply`. They arrive as the object itself now, with all its members, and can be called. Ordinary functions still arrive bound to the
+  object they were read from. (Found by Nog in SpawnJS.TransformersJS.)
 - **New: `OPFSRangeReader.ReadRangesAsync(offsets, count, shared: true)` reads into shared memory.** The result is a `Uint8Array` over a
   `SharedArrayBuffer` of its own, and every worker reads straight into its places there; nothing is collected and copied. For large ranges that is
   more than twice as fast (40 ranges of 0.45 MB in the system's cache, Chrome: about 5 ms instead of 12). `CanShare` says whether shared reads get it:
