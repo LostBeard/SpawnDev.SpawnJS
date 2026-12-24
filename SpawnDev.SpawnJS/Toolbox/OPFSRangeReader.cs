@@ -25,9 +25,41 @@ namespace SpawnDev.SpawnJS.Toolbox
         // range at a time, so the workers are what gives a cold disk several reads to do at once.
         // shared: the result lies over a SharedArrayBuffer and every worker reads straight into its places there; the first one only waits. true: over one of
         // its own; a SharedArrayBuffer: at the beginning of that one.
+        // Firefox now and then cannot read a message that one worker sent to another through a port: the receiver gets a "messageerror" that says neither what was in it nor from which read
+        // (157 and 159; rare: 2 of 20,000 in one run, none of 90,000 in another; never seen in Chrome). The first worker would wait forever. So every worker counts what comes through its port, tells
+        // the number of a message that was lost, and gets it again; that is why the first one keeps what it sent until a later answer shows that it has arrived.
         internal const string WorkerScript = """
             const readers = new Map(), kids = [], calls = new Map();
-            let callIds = 0;
+            let callIds = 0, lose = 0;     // lose: so many messages to other workers are lost on purpose (tests)
+            // kid: { port, sent, log }, log: the number of a message -> { message, tries }
+            const tell = (kid, message, tries = 0) => {
+                kid.log.set(++kid.sent, { message, tries });
+                const call = calls.get(message[2]);
+                if (call) { call.at = kid.sent; call.message = message; }
+                kid.port.postMessage(lose > 0 && lose-- ? 'lose' : message);     // nothing is transferred: it may be needed again
+            };
+            const openMessage = r => ['open', r.key, r.files, r.starts, r.workers, r.alone];
+            const fromKid = (kid, { id, bytes, error, lost, unknown }) => {
+                if (lost) {
+                    const was = kid.log.get(lost);
+                    kid.log.delete(lost);
+                    if (!was) return;
+                    // a close is sent until it arrives: without it the files stay locked
+                    if (was.tries < 5 || was.message[0] === 'close') { tell(kid, was.message, was.tries + 1); return; }
+                    id = was.message[2]; error = 'a message to a worker was lost six times';
+                }
+                const call = calls.get(id);
+                if (!call) return;
+                if (unknown) {      // the read came, but not the message that opens the reader
+                    const r = readers.get(call.message[1]);
+                    call.asked = (call.asked ?? 0) + 1;
+                    if (r && !r.closed && call.asked < 6) { tell(kid, openMessage(r)); tell(kid, call.message); return; }
+                    error = 'the reader is closed';
+                }
+                calls.delete(id);
+                for (const at of kid.log.keys()) { if (at > call.at) break; kid.log.delete(at); }    // they come in order: whatever was sent before has arrived, or was reported
+                if (error) call.fail(new Error(error)); else call.done(bytes);
+            };
             let shares = false;     // read-only handles: several workers can have the same file open. Elsewhere a handle locks it for everyone
             const mode = { get mode() { shares = true; return 'read-only'; } };
             const handleOf = (r, i) => {
@@ -75,10 +107,10 @@ namespace SpawnDev.SpawnJS.Toolbox
                     const p = parts[w];
                     if (!p.files.length) continue;
                     const id = ++callIds, files = Int32Array.from(p.files), ats = Float64Array.from(p.ats), sizes = Int32Array.from(p.counts);
-                    waits.push(new Promise((done, fail) => calls.set(id, { done, fail })).then(bytes => {
+                    waits.push(new Promise((done, fail) => calls.set(id, { done, fail, kid: kids[w - 1] })).then(bytes => {
                         for (let k = 0, from = 0; k < p.to.length; from += p.counts[k++]) out.set(bytes.subarray(from, from + p.counts[k]), p.to[k]);
                     }));
-                    kids[w - 1].postMessage(['parts', r.key, id, files, ats, sizes, p.bytes], [files.buffer, ats.buffer, sizes.buffer]);
+                    tell(kids[w - 1], ['parts', r.key, id, files, ats, sizes, p.bytes]);
                 }
                 const own = parts[0];
                 waits.push(readParts(r, own.files, own.ats, own.counts, own.to, out));
@@ -114,8 +146,8 @@ namespace SpawnDev.SpawnJS.Toolbox
                     const p = parts[w];
                     if (!p.files.length) continue;
                     const id = ++callIds, files = Int32Array.from(p.files), ats = Float64Array.from(p.ats), sizes = Int32Array.from(p.counts), to = Float64Array.from(p.to);
-                    waits.push(new Promise((done, fail) => calls.set(id, { done, fail })));
-                    kids[w - 1].postMessage(['into', r.key, id, files, ats, sizes, to, out], [files.buffer, ats.buffer, sizes.buffer, to.buffer]);
+                    waits.push(new Promise((done, fail) => calls.set(id, { done, fail, kid: kids[w - 1] })));
+                    tell(kids[w - 1], ['into', r.key, id, files, ats, sizes, to, out]);
                 }
                 const own = parts[0];
                 waits.push(readParts(r, own.files, own.ats, own.counts, own.to, out));
@@ -133,30 +165,39 @@ namespace SpawnDev.SpawnJS.Toolbox
             };
             const serve = answerTo => async ({ data }) => {
                 const [op, key, a, b, c, d, e, g] = data;
-                if (op === 'hub') { key.onmessage = serve(key); return; }
-                if (op === 'kid') {
-                    kids.push(key);
-                    key.onmessage = ({ data: { id, bytes, error } }) => {
-                        const call = calls.get(id);
-                        calls.delete(id);
-                        if (error) call.fail(new Error(error)); else call.done(bytes);
-                    };
+                if (op === 'hub') {
+                    const take = serve(key);
+                    let got = 0;
+                    const lost = () => key.postMessage({ lost: ++got });
+                    key.onmessage = e => { if (e.data === 'lose') lost(); else { got++; take(e); } };
+                    key.onmessageerror = lost;
                     return;
                 }
+                if (op === 'kid') {
+                    const kid = { port: key, sent: 0, log: new Map() };
+                    kids.push(kid);
+                    key.onmessage = e => fromKid(kid, e.data);
+                    // an answer that was lost: nobody knows whose, so every read that waits for this worker fails, and the page reads another way
+                    key.onmessageerror = () => { for (const [id, call] of [...calls]) if (call.kid === kid) fromKid(kid, { id, error: 'an answer of a worker was lost' }); };
+                    return;
+                }
+                if (op === 'lose') { lose = key; return; }
                 if (op === 'open') {
+                    if (readers.has(key)) return;       // sent twice, see fromKid
                     readers.set(key, { key, files: a, starts: b, workers: c, alone: d, handles: [], closed: false });
-                    for (const kid of kids) kid.postMessage(data);
+                    for (const kid of kids) tell(kid, data);
                     return;
                 }
                 const r = readers.get(key);
                 if (op === 'close') {
-                    for (const kid of kids) kid.postMessage(data);
+                    for (const kid of kids) tell(kid, data);
                     if (!r) return;
                     r.closed = true;
                     readers.delete(key);
                     for (const h of r.handles) if (h) h.then(o => o.close(), () => { });
                     return;
                 }
+                if (!r && (op === 'into' || op === 'parts')) { answerTo.postMessage({ id: a, unknown: true }); return; }
                 try {
                     if (op === 'into') {
                         await readParts(r, b, c, d, e, g);
@@ -199,6 +240,10 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// one worker (to compare, or for tests).
         /// </summary>
         public static bool ReadOnlyHandlesEnabled { get; set; } = true;
+        /// <summary>
+        /// For tests: the next <paramref name="messages"/> messages between the reader's workers are lost, as Firefox loses one now and then. Reads have to give the same bytes all the same.
+        /// </summary>
+        public static void LoseMessages(int messages) => GetWorkers(WorkerCount).PostMessage(new object[] { "lose", messages });
         /// <summary>
         /// Whether <c>shared</c> reads get shared memory here: the browser offers <see cref="SharedArrayBuffer"/> (it does on a cross-origin isolated page) and
         /// this reader is on sync handles.

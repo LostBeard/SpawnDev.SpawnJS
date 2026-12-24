@@ -2,6 +2,13 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
+## Unreleased
+
+- **Fixed: a read of `OPFSRangeReader` could wait forever in Firefox.** Firefox now and then cannot read a message that one worker sent to another through a port: the receiver gets a `messageerror`, and nobody
+  listened for it. The reader's workers now report a message that was lost, and get it again; when that does not help, the read comes through blob slices. Rare (2 of 20,000 messages in one run of a plain page without
+  any of our code, none of 90,000 in another; Firefox 157 on Windows, 159 on macOS), but a language model that reads its weights from storage sends dozens for each word. Never seen in Chrome. The speed is the same.
+- New: `OPFSRangeReader.LoseMessages(n)`, for tests.
+
 ## SpawnDev.SpawnJS.Blazor 3.0.19 - 2026-12-24
 
 - **Built on SpawnDev.SpawnJS 3.0.19; no change of its own.**

@@ -348,6 +348,49 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                 });
             });
 
+            // Firefox loses a message between two workers now and then ("messageerror"); the read waited forever (found with Qwen4's tests in ILGPU.ML, 2026-12-24)
+            await testAsync("OPFSRangeReader gives the right bytes when messages between its workers are lost", async () =>
+            {
+                var sizes = new int[8]; System.Array.Fill(sizes, 50_000);
+                await WithFiles(sizes, async (_, files, all) =>
+                {
+                    var rnd = new Random(41);
+                    long[] At(int n, int count) { var o = new long[n]; for (int i = 0; i < n; i++) o[i] = rnd.Next(all.Length - count); return o; }
+                    // the first message of a reader opens it in the others: 0 loses nothing, 1 to 7 some of those, 20 also the reads and what is sent again
+                    foreach (int lost in new[] { 0, 1, 3, 7, 20 })
+                        foreach (bool shared in new[] { false, true })
+                        {
+                            using var reader = await OPFSRangeReader.Open(files);
+                            if (lost > 7) await Check(reader, all, At(4, 72), null, 72, "before");      // opened everywhere: only reads are lost
+                            OPFSRangeReader.LoseMessages(lost);
+                            for (int i = 0; i < 6; i++)
+                            {
+                                var at = At(40, 3000);
+                                var read = reader.ReadRangesAsync(at, 3000, shared);
+                                if (await Task.WhenAny(read, Task.Delay(10_000)) != read) throw new Exception($"{lost} messages lost, shared {shared}, read {i}: no answer after 10 s");
+                                using var got = await read;
+                                var bytes = got.ReadBytes();
+                                for (int r = 0; r < at.Length; r++)
+                                    if (!bytes.AsSpan(r * 3000, 3000).SequenceEqual(all.AsSpan((int)at[r], 3000))) throw new Exception($"{lost} messages lost, shared {shared}, read {i}: range {r} is wrong");
+                            }
+                            if (!reader.UsesSyncAccess) throw new Exception($"{lost} messages lost, shared {shared}: not sent again, the reader fell back to slices");
+                        }
+                    // more than it asks for again: the read comes another way
+                    using (var reader = await OPFSRangeReader.Open(files))
+                    {
+                        await Check(reader, all, At(4, 72), null, 72, "before");
+                        OPFSRangeReader.LoseMessages(1000);
+                        try { await Check(reader, all, At(40, 3000), null, 3000, "every message lost"); if (reader.UsesSyncAccess) throw new Exception("still on sync handles without any message"); }
+                        finally { OPFSRangeReader.LoseMessages(0); }
+                    }
+                    using (var reader = await OPFSRangeReader.Open(files))
+                    {
+                        await Check(reader, all, At(40, 3000), null, 3000, "a new reader afterwards");
+                        if (!reader.UsesSyncAccess) throw new Exception("a new reader afterwards is not on sync handles");
+                    }
+                });
+            });
+
             await testAsync("OPFSRangeReader report: 0.45 MB ranges of 12 x 8 MB, collected and into shared memory", async () =>
             {
                 var sizes = new int[12]; System.Array.Fill(sizes, 1 << 23);
