@@ -254,6 +254,15 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                     Same(await OPFSFileWriterTests.Read(folder, "s"), all.Concat(all[..50]).ToArray(), "continued and cut");
                     using (var w = await FileSystemHandleWritableStream.Create(file)) { await w.WriteAsync(all.AsMemory(0, 100)); await w.AbortAsync(); }
                     Same(await OPFSFileWriterTests.Read(folder, "s"), all.Concat(all[..50]).ToArray(), "after giving up");
+                    if (worker)
+                    {
+                        // the worker has ended in the middle: the page removes the unfinished file itself
+                        using var w = await FileSystemHandleWritableStream.Create(file);
+                        await w.WriteAsync(all.AsMemory(0, 100));
+                        if (!(await Names(folder)).Contains(OPFSFileWriter.Ending)) throw new Exception("no unfinished file: " + await Names(folder));
+                        OPFSFileWriter.EndWorker();
+                        await w.AbortAsync();
+                    }
                     if (await Names(folder) != "s") throw new Exception("left behind: " + await Names(folder));
                 }));
             }
