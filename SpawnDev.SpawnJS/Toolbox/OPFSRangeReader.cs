@@ -324,6 +324,10 @@ namespace SpawnDev.SpawnJS.Toolbox
 
         /// <summary>Opens a reader over files that follow one another. Their sizes are taken now; a file that changes later makes reads fail.</summary>
         /// <param name="files">The files in order. The reader keeps its own references.</param>
+        /// <remarks>
+        /// The reader tells a file that was replaced by its size and its time of change. Safari (27 and iOS, measured) gives that time in whole seconds, so a change in the same second as the one before it could not be seen. A file that was
+        /// written within the last second is therefore looked at again when that second is over: the call takes up to a second longer then, and never for files that have been there for a while.
+        /// </remarks>
         public static async Task<OPFSRangeReader> Open(IReadOnlyList<FileSystemFileHandle> files)
         {
             if (files == null || files.Count == 0) throw new ArgumentException("At least one file is needed", nameof(files));
@@ -333,13 +337,23 @@ namespace SpawnDev.SpawnJS.Toolbox
             var modified = new long[files.Count];
             try
             {
-                for (int i = 0; i < files.Count; i++)
+                for (int i = 0; i < files.Count; i++) handles.Add(files[i].JSRefCopy<FileSystemFileHandle>());
+                for (int tries = 0; ; tries++)
                 {
-                    handles.Add(files[i].JSRefCopy<FileSystemFileHandle>());
-                    var part = await handles[i].GetFile();
-                    parts.Add(part);
-                    starts[i + 1] = starts[i] + part.Size;
-                    modified[i] = part.LastModified;
+                    long newest = 0;
+                    for (int i = 0; i < handles.Count; i++)
+                    {
+                        var part = await handles[i].GetFile();
+                        parts.Add(part);
+                        starts[i + 1] = starts[i] + part.Size;
+                        modified[i] = part.LastModified;
+                        newest = Math.Max(newest, modified[i]);
+                    }
+                    long left = newest + 1000 - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    if (newest % 1000 != 0 || left <= 0 || tries == 3) break;
+                    foreach (var p in parts) p.Dispose();
+                    parts.Clear();
+                    await Task.Delay((int)Math.Min(left, 1000) + 5);
                 }
                 return new OPFSRangeReader(handles, new Blob((IEnumerable<Blob>)parts), starts, modified);
             }
