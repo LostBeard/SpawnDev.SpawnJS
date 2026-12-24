@@ -2139,6 +2139,7 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
 
             await TestAsync("TaskMarshaller.InRejectedWithOverconstrained_KeepsNameAndConstraint", async () =>
             {
+                if (!JS.Has("OverconstrainedError")) Skip("OverconstrainedError is not available in this browser");
                 try
                 {
                     await JS.CallAsync<string, string>("SpawnJSTests.rejectedPromiseOverconstrained", "deviceId");

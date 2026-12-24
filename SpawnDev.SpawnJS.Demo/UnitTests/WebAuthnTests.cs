@@ -99,6 +99,8 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
 
             await testAsync("WebAuthn.Create and Get through JSON (virtual authenticator)", async () =>
             {
+                // without one the browser waits for a person
+                if (!js.Has("__virtualAuthenticator")) throw new MarshallerTests.SkipException("no virtual authenticator in this browser (SpawnJS.TestRunner adds one)");
                 var rpId = js.Get<string>("location.hostname");
                 var origin = js.Get<string>("location.origin");
                 using var credentials = CredentialsContainer.GetDefaultCredentialsContainer();

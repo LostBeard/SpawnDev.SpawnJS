@@ -297,6 +297,7 @@ static async Task<int> RunInAsync(string url, bool headed, bool verbose, bool pr
             ["automaticPresenceSimulation"] = true,
         },
     });
+    await page.AddInitScriptAsync("self.__virtualAuthenticator = true");     // the test asks for it
     // --profile: Chrome's sampling CPU profiler over CDP for the whole run. Interpreted .Net runs inside wasm
     // functions, so the split between those and the named Javascript functions is the first thing it shows.
     ICDPSession? cdp = null;
