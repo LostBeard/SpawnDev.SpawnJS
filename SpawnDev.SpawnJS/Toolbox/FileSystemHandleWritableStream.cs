@@ -38,7 +38,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// <summary>
         /// Returns true when the Writer is ready and no longer applying back pressure
         /// </summary>
-        public Task Ready => Writer?.Ready ?? Task.FromException(new Exception("Invalid state"));
+        public Task Ready => InWorker != null ? Task.CompletedTask : Writer?.Ready ?? Task.FromException(new Exception("Invalid state"));
         /// <summary>
         /// Returns a new instance of FileSystemHandleWritableStream
         /// </summary>
@@ -50,6 +50,9 @@ namespace SpawnDev.SpawnJS.Toolbox
         {
             var size = truncate ? 0 : await fileHandle.GetSize();
             var startPos = seekToEnd ? size : 0;
+            // WORKAROUND: https://bugs.webkit.org/show_bug.cgi?id=337393 (see FileSystemFileHandleExtensions)
+            var own = await OPFSWorker.AsJSException(() => OPFSFileWriter.For(fileHandle, !truncate));
+            if (own != null) return new FileSystemHandleWritableStream(fileHandle, null, own.Length, seekToEnd ? own.Length : 0) { InWorker = own };
             var fsStream = await fileHandle.CreateWritable(new FileSystemCreateWritableOptions { KeepExistingData = !truncate });
             var ret = new FileSystemHandleWritableStream(fileHandle, fsStream, size, startPos);
             return ret;
@@ -59,7 +62,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// <summary>
         /// Private constructor. Used by the static Create method
         /// </summary>
-        private FileSystemHandleWritableStream(FileSystemFileHandle fileHandle, FileSystemWritableFileStream fsStream, long size, long startPos)
+        private FileSystemHandleWritableStream(FileSystemFileHandle fileHandle, FileSystemWritableFileStream? fsStream, long size, long startPos)
         {
             FileHandle = fileHandle;
             FSStream = fsStream;
@@ -77,6 +80,10 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// The FileSystemWritableFileStream that this stream is writing to
         /// </summary>
         FileSystemWritableFileStream? FSStream { get; set; }
+        /// <summary>
+        /// What this stream is writing to instead, in Safari
+        /// </summary>
+        OPFSFileWriter? InWorker { get; set; }
         /// <summary>
         /// The WritableStreamDefaultWriter that this stream is writing to
         /// </summary>
@@ -139,8 +146,9 @@ namespace SpawnDev.SpawnJS.Toolbox
             {
                 try
                 {
-                    if (FSStream == null) return;
-                    await FSStream.Truncate(value);
+                    if (InWorker != null) await InWorker.SetLength(value);
+                    else if (FSStream != null) await FSStream.Truncate(value);
+                    else return;
                     _Length = value;
                 }
                 catch { }
@@ -150,8 +158,9 @@ namespace SpawnDev.SpawnJS.Toolbox
         {
             await Exclusive(async () =>
             {
-                if (FSStream == null) throw new Exception("Invalid state");
-                await FSStream.Truncate(value);
+                if (InWorker != null) await OPFSWorker.AsJSException(() => InWorker.SetLength(value));
+                else if (FSStream != null) await FSStream.Truncate(value);
+                else throw new Exception("Invalid state");
                 _Length = value;
             }, cancellationToken);
         }
@@ -163,6 +172,13 @@ namespace SpawnDev.SpawnJS.Toolbox
         {
             await Exclusive(async () =>
             {
+                if (InWorker != null)
+                {
+                    await OPFSWorker.AsJSException(() => InWorker.Write(buffer, _Position));
+                    _Position += buffer.Length;
+                    _Length = Math.Max(_Length, _Position);
+                    return;
+                }
                 if (FSStream == null) throw new Exception("Invalid state");
                 // seek if needed
                 var position = _Position;
@@ -202,6 +218,13 @@ namespace SpawnDev.SpawnJS.Toolbox
         {
             await Exclusive(async () =>
             {
+                if (InWorker != null)
+                {
+                    await OPFSWorker.AsJSException(() => InWorker.Write(buffer, _Position));
+                    _Position += buffer.Length;
+                    _Length = Math.Max(_Length, _Position);
+                    return;
+                }
                 if (FSStream == null) throw new Exception("Invalid state");
                 // seek if needed
                 var position = _Position;
@@ -251,6 +274,13 @@ namespace SpawnDev.SpawnJS.Toolbox
             _committed = true;
             await Exclusive(async () =>
             {
+                if (InWorker != null)
+                {
+                    var writer = InWorker;
+                    InWorker = null;
+                    await OPFSWorker.AsJSException(writer.CloseAsync);
+                    return;
+                }
                 if (Writer != null)
                 {
                     // Writer.Close() flushes queued writes, closes the underlying stream (the commit), and
@@ -281,6 +311,13 @@ namespace SpawnDev.SpawnJS.Toolbox
             _committed = true;
             await Exclusive(async () =>
             {
+                if (InWorker != null)
+                {
+                    var writer = InWorker;
+                    InWorker = null;
+                    await writer.AbortAsync();
+                    return;
+                }
                 if (Writer != null)
                 {
                     try { Writer.ReleaseLock(); } catch { }
@@ -327,10 +364,16 @@ namespace SpawnDev.SpawnJS.Toolbox
                 Writer.Dispose();
                 Writer = null!;
             }
+            _ = CommitUnwatched(InWorker);
+            InWorker = null;
             FSStream?.Close();   // fire-and-forget: commit NOT awaited - see the remarks / use DisposeAsync
             FSStream?.Dispose();
             FSStream = null!;
             base.Dispose(disposing);
+        }
+        private static async Task CommitUnwatched(OPFSFileWriter? writer)
+        {
+            if (writer != null) try { await writer.CloseAsync(); } catch { /* nobody waits for it */ }
         }
         /// <summary>
         /// Not Implemented

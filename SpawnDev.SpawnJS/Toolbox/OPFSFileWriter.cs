@@ -20,91 +20,9 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// <summary>How the name ends under which a file is written in the worker: <c>name.number.writing</c>.</summary>
         public const string Ending = ".writing";
 
-        // The page's messages: [ 'open', writer, id, path of the directory, name, go on, number ], [ 'write', writer, id, position, bytes ], [ 'close', writer, id, bytes ], [ 'abort', writer, id ],
-        // [ 'sweep', 0, id, path of the directory ].
-        // Answers { id, size, name, error }; one for each message, in any order. name: under which it is written. { lost: true }: a message came that could not be read.
-        // Files are opened by path, because Safari does not send handles to a worker.
-        internal const string WorkerScript = """
-            const files = new Map();
-            // A sync handle locks its file, but there are moments when a writer has none: before it has opened its file, and between closing and renaming it. This lock covers them, in all pages of the site: while it is held, a file that
-            // can be opened belongs to nobody any more. The browser gives it back when a page or its worker ends
-            const alone = (path, name, run) => navigator.locks.request('OPFSFileWriter ' + JSON.stringify([path, name]), run);
-            const folder = async path => { let dir = await navigator.storage.getDirectory(); for (const part of path) dir = await dir.getDirectoryHandle(part); return dir; };
-            const unfinished = /^([^]*)\.[0-9a-f]{32}\.writing$/;       // name.number.writing, and nothing else: "a" must not take the files of "a.b"
-            // opens what others have left of a name; a file that is being written is locked and is not among them
-            const openLeft = async (dir, name) => {
-                const left = [];
-                for await (const [key, file] of dir.entries()) if (file.kind === 'file' && unfinished.exec(key)?.[1] === name) left.push({ key, file });
-                const open = [];
-                for (const { key, file } of left) try { const handle = await file.createSyncAccessHandle(); open.push({ key, handle, size: await handle.getSize() }); } catch { /* another writer's */ }
-                return open;
-            };
-            const drop = async (dir, { key, handle }) => { await handle.close(); try { await dir.removeEntry(key); } catch { /* the next one tries again */ } };
-            const openFile = (path, name, goOn, number) => alone(path, name, async () => {
-                const dir = await folder(path), left = (await openLeft(dir, name)).sort((x, y) => y.size - x.size);
-                const own = goOn ? left.shift() : null;                     // the largest
-                for (const other of left) await drop(dir, other);
-                if (own) return { path, dir, name, ...own };
-                const key = `${name}.${number}.writing`;
-                return { path, dir, name, key, handle: await (await dir.getFileHandle(key, { create: true })).createSyncAccessHandle(), size: 0 };
-            });
-            const finish = file => async bytes => {
-                try { await file.handle.flush(); } finally { await file.handle.close(); }
-                const written = await file.dir.getFileHandle(file.key), size = (await written.getFile()).size;
-                // Safari 26 and iOS let another page remove or rename a file under its handle
-                if (size !== bytes) throw new Error(`${file.name} has ${size} bytes after ${bytes} were written: something else has changed it`);
-                for (let tries = 0; ; tries++) {
-                    // both arguments: Safari has no other form. A file of that name is replaced. A lock can stay for a moment after its handle is closed
-                    try { await written.move(file.dir, file.name); return; }
-                    catch (e) { if (tries === 20 || e.name !== 'NoModificationAllowedError' && e.name !== 'InvalidStateError') throw e; }
-                    await new Promise(r => setTimeout(r, 50));
-                }
-            };
-            // unfinished files of any name in a directory that nobody writes any more; the bytes they had
-            const sweep = async path => {
-                const dir = await folder(path), names = new Set();
-                for await (const key of dir.keys()) { const m = unfinished.exec(key); if (m) names.add(m[1]); }
-                let bytes = 0;
-                for (const name of names) await alone(path, name, async () => { for (const left of await openLeft(dir, name)) { bytes += left.size; await drop(dir, left); } });
-                return bytes;
-            };
-            self.onmessage = async ({ data: [op, key, id, a, b, c, d] }) => {
-                try {
-                    if (op === 'open') {
-                        const opening = openFile(a, b, c, d);
-                        files.set(key, opening);
-                        opening.catch(() => files.delete(key));
-                        const file = await opening;
-                        postMessage({ id, size: file.size, name: file.key });
-                        return;
-                    }
-                    if (op === 'sweep') { postMessage({ id, size: await sweep(a) }); return; }
-                    const opening = files.get(key);
-                    if (!opening) throw new Error('the file is closed');
-                    if (op !== 'write') files.delete(key);
-                    const file = await opening;
-                    if (op === 'write') {
-                        const wrote = file.handle.write(b, { at: a });
-                        if (wrote !== b.length) throw new Error(`${wrote} of ${b.length} bytes were written`);
-                    } else if (op === 'close') {
-                        await alone(file.path, file.name, async () => {
-                            try { await finish(file)(a); } catch (e) { try { await file.dir.removeEntry(file.key); } catch { /* it is gone */ } throw e; }
-                        });
-                    } else await alone(file.path, file.name, () => drop(file.dir, file));
-                    postMessage({ id });
-                } catch (e) { postMessage({ id, error: `${e.name}: ${e.message}` }); }
-            };
-            self.onmessageerror = () => postMessage({ lost: true });
-            """;
-
-        private static Worker? s_worker;
-        private static bool s_workerFailed;
-        private static int s_ids;
-        private static readonly Dictionary<int, TaskCompletionSource<(long Size, string? Name)>> s_pending = new();
-
         private readonly FileSystemDirectoryHandle _directory;      // a reference of its own
         private readonly string _name;
-        private readonly int _key = ++s_ids;
+        private readonly int _key = OPFSWorker.NewKey();
         private readonly Worker? _worker;                           // null: createWritable
         private FileSystemWritableFileStream? _stream;
         private bool _ended;
@@ -120,6 +38,15 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// the first one before https://bugs.webkit.org/show_bug.cgi?id=337393, the files stay again without a word: look at that bug before changing anything here.
         /// </remarks>
         public static bool? InWorker { get; set; }
+
+        /// <summary>
+        /// Whether files are written through a worker here, which means that <c>createWritable()</c> would leave its temporary files on the disk. Asks the browser with <paramref name="handle"/> when <see cref="InWorker"/> is not set yet.
+        /// </summary>
+        public static bool UsesWorkerFor(FileSystemHandle handle)
+        {
+            ArgumentNullException.ThrowIfNull(handle);
+            return InWorker ??= !OPFSWorker.CanClone(handle);
+        }
 
         /// <summary>How many bytes the file has so far: up to the last one written, or found when going on.</summary>
         public long Length { get; private set; }
@@ -143,27 +70,46 @@ namespace SpawnDev.SpawnJS.Toolbox
             var own = directory.JSRefCopy<FileSystemDirectoryHandle>();
             try
             {
-                if (InWorker ??= !CanClone(own))
-                {
-                    var path = await PathOf(own);
-                    var worker = path == null ? null : GetWorker();
-                    if (worker != null)
-                    {
-                        var writer = new OPFSFileWriter(own, name, worker);
-                        try
-                        {
-                            (writer.Length, writer._writing) = await writer.Ask("open", path!.ToArray(), name, goOn, Guid.NewGuid().ToString("N"));
-                            return writer;
-                        }
-                        catch (NotSupportedException) when (s_workerFailed) { }     // it did not start (a content security policy without blob: workers)
-                    }
-                }
+                if (UsesWorkerFor(own) && await OPFSWorker.PathOf(own) is { } path && await InTheWorker(own, path, name, goOn ? OPFSWorker.Begin.Left : OPFSWorker.Begin.Empty) is { } writer) return writer;
                 using var file = await own.GetFileHandle(name, true);
                 var direct = new OPFSFileWriter(own, name, null) { _stream = await file.CreateWritable(new FileSystemCreateWritableOptions { KeepExistingData = goOn }) };
                 if (goOn) { using var there = await file.GetFile(); direct.Length = there.Size; }
                 return direct;
             }
             catch { own.Dispose(); throw; }
+        }
+
+        // null: there is no worker
+        private static async Task<OPFSFileWriter?> InTheWorker(FileSystemDirectoryHandle own, List<string> path, string name, OPFSWorker.Begin begin)
+        {
+            var worker = OPFSWorker.Get();
+            if (worker == null) return null;
+            var writer = new OPFSFileWriter(own, name, worker);
+            try
+            {
+                var opened = await writer.Ask("open", path.ToArray(), name, (int)begin, Guid.NewGuid().ToString("N"));
+                writer.Length = opened.Size; writer._writing = opened.Name;
+                return writer;
+            }
+            catch (NotSupportedException) when (OPFSWorker.Failed) { return null; }     // it did not start (a content security policy without blob: workers)
+        }
+
+        /// <summary>
+        /// The writer that takes the place of <c>file.createWritable({ keepExistingData: keep })</c> where that leaves its temporary file. Null where it does not, or there is no worker. As there, the file has to exist.
+        /// </summary>
+        internal static async Task<OPFSFileWriter?> For(FileSystemFileHandle file, bool keep)
+        {
+            if (!UsesWorkerFor(file) || await OPFSWorker.PathOf(file) is not { Count: > 0 } path) return null;
+            var name = path[^1];
+            path.RemoveAt(path.Count - 1);
+            var folder = await OPFSWorker.Root();
+            OPFSFileWriter? writer = null;
+            try
+            {
+                foreach (var part in path) { var next = await folder.GetDirectoryHandle(part); folder.Dispose(); folder = next; }
+                return writer = await InTheWorker(folder, path, name, keep ? OPFSWorker.Begin.Copy : OPFSWorker.Begin.EmptyThere);
+            }
+            finally { if (writer == null) folder.Dispose(); }
         }
 
         /// <summary>
@@ -193,15 +139,45 @@ namespace SpawnDev.SpawnJS.Toolbox
             try
             {
                 if (_worker == null) await _stream!.Write(new FileSystemWriteOptions { Type = "write", Data = data, Position = position });
-                else
-                {
-                    using var copy = own ? null : data.Slice();              // sending a view would copy the whole buffer under it
-                    using var buffer = (copy ?? data).Buffer;
-                    await AskAndTransfer("write", new object[] { buffer }, position, copy ?? data);
-                }
+                else await OPFSWorker.Write(_worker, _key, _name, data, position, own);
             }
             catch (Exception e) { _failed ??= e; throw; }
             Length = Math.Max(Length, position + length);
+        }
+
+        /// <summary>Makes the file as long as this: what is behind it is cut off, what is missing is zeros.</summary>
+        public async Task SetLength(long length)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(length);
+            ObjectDisposedException.ThrowIf(_ended, this);
+            try { if (_worker == null) await _stream!.Truncate(length); else await Ask("length", length); }
+            catch (Exception e) { _failed ??= e; throw; }
+            Length = length;
+        }
+
+        // Any of the kinds of data that the browser's write() takes, in pieces if it is a big blob
+        internal async Task WriteAny(object? data, long position)
+        {
+            switch (data)
+            {
+                case byte[] bytes: await Write(bytes.AsMemory(), position); return;
+                case string text: await Write(System.Text.Encoding.UTF8.GetBytes(text).AsMemory(), position); return;
+                case Uint8Array array: await Write(array, position); return;
+                case TypedArray array: { using var buffer = array.Buffer; using var all = new Uint8Array(buffer, array.ByteOffset, array.ByteLength); await Write(all, position); return; }
+                case DataView view: { using var buffer = view.Buffer; using var all = new Uint8Array(buffer, view.ByteOffset, view.ByteLength); await Write(all, position); return; }
+                case ArrayBuffer buffer: { using var all = new Uint8Array(buffer); await Write(all, position); return; }
+                case Blob blob:
+                    const long Piece = 8 << 20;
+                    for (long at = 0, size = blob.Size; at < size; at += Piece)
+                    {
+                        using var part = blob.Slice(at, Math.Min(size, at + Piece));
+                        using var buffer = await part.ArrayBuffer();
+                        using var all = new Uint8Array(buffer);
+                        await Write(all, position + at, true);
+                    }
+                    return;
+                default: throw new ArgumentException($"{data?.GetType().Name ?? "null"} cannot be written to a file", nameof(data));
+            }
         }
 
         /// <summary>Ends the file: from now on its name has these bytes. Writes that still run have to be awaited before.</summary>
@@ -271,8 +247,8 @@ namespace SpawnDev.SpawnJS.Toolbox
         public static async Task<long> RemoveUnfinished(FileSystemDirectoryHandle directory)
         {
             ArgumentNullException.ThrowIfNull(directory);
-            var path = await PathOf(directory);
-            var worker = path == null ? null : GetWorker();
+            var path = await OPFSWorker.PathOf(directory);
+            var worker = path == null ? null : OPFSWorker.Get();
             if (worker == null) return 0;
             using var sweeper = new OPFSFileWriter(directory.JSRefCopy<FileSystemDirectoryHandle>(), "unfinished files", worker) { _ended = true };
             // an array alone would be taken for the arguments
@@ -281,75 +257,8 @@ namespace SpawnDev.SpawnJS.Toolbox
         }
 
         /// <summary>For tests: ends the worker in the middle of whatever it does, as a page that is closed does. Writers that use it fail; the next one starts another.</summary>
-        public static void EndWorker() => StopWorker("The writer's worker was ended", false);
+        public static void EndWorker() => OPFSWorker.Stop("The writer's worker was ended", false);
 
-        private Task<(long Size, string? Name)> Ask(string op, params object[] rest) => AskAndTransfer(op, null, rest);
-        private async Task<(long Size, string? Name)> AskAndTransfer(string op, object[]? transfer, params object[] rest)
-        {
-            if (!ReferenceEquals(_worker, s_worker)) throw new IOException($"{_name}: the worker that wrote it has ended");
-            int id = ++s_ids;
-            var done = new TaskCompletionSource<(long Size, string? Name)>();
-            s_pending[id] = done;
-            try
-            {
-                var message = new object[3 + rest.Length];
-                message[0] = op; message[1] = _key; message[2] = id;
-                rest.CopyTo(message, 3);
-                if (transfer == null) _worker!.PostMessage(message); else _worker!.PostMessage(message, transfer);
-                return await done.Task;
-            }
-            finally { s_pending.Remove(id); }
-        }
-
-        private static bool CanClone(FileSystemHandle handle)
-        {
-            try { using var copy = SpawnJSRuntime.Instance!.Call<FileSystemHandle, FileSystemHandle>("structuredClone", handle); return true; }
-            catch (JSException) { return false; }
-        }
-
-        private static async Task<List<string>?> PathOf(FileSystemDirectoryHandle directory)
-        {
-            using var navigator = SpawnJSRuntime.Instance!.Get<Navigator>("navigator");
-            using var storage = navigator.Storage;
-            using var root = await storage.GetDirectory();
-            return await root.Resolve(directory);           // null: outside the page's own file system
-        }
-
-        private static Worker? GetWorker()
-        {
-            if (s_worker != null || s_workerFailed || !SpawnJSRuntime.Instance!.Has("Worker")) return s_worker;
-            try
-            {
-                s_worker = QuickWorker.CreateWorkersFromJS(WorkerScript, 1)[0];
-                s_worker.OnMessage += OnMessage;
-                s_worker.OnMessageError += OnMessageError;
-                s_worker.OnError += OnError;
-            }
-            catch { StopWorker("The writer's worker could not start", true); }
-            return s_worker;
-        }
-
-        private static void StopWorker(string why, bool failed)
-        {
-            s_workerFailed |= failed;
-            var worker = s_worker;
-            s_worker = null;
-            if (worker != null) { worker.OnMessage -= OnMessage; worker.OnMessageError -= OnMessageError; worker.OnError -= OnError; worker.Terminate(); worker.Dispose(); }
-            foreach (var done in new List<TaskCompletionSource<(long Size, string? Name)>>(s_pending.Values)) done.TrySetException(failed ? new NotSupportedException(why) : new IOException(why));
-        }
-
-        private static void OnMessage(MessageEvent message)
-        {
-            using var _ = message;
-            if (message.JSRef!.Get<bool?>("data.lost") == true) { StopWorker("A message to the writer's worker was lost", false); return; }
-            if (!s_pending.TryGetValue(message.JSRef!.Get<int>("data.id"), out var done)) return;
-            var error = message.JSRef!.Get<string?>("data.error");
-            if (error == null) done.TrySetResult((message.JSRef!.Get<long?>("data.size") ?? 0, message.JSRef!.Get<string?>("data.name")));
-            else done.TrySetException(new IOException(error));
-        }
-        // Nobody knows whose message it was, and after a lost "close" the worker would hold its file until the page ends. So it ends, its locks go with it, and the next writer starts another
-        private static void OnMessageError(MessageEvent message) { using var _ = message; StopWorker("An answer of the writer's worker was lost", false); }
-        // the script catches what an operation throws, so this is a worker that did not start
-        private static void OnError(Event error) { using var _ = error; StopWorker("The writer's worker could not start", true); }
+        private Task<OPFSWorker.Answer> Ask(string op, params object[] rest) => OPFSWorker.Ask(_worker!, _key, _name, op, null, rest);
     }
 }

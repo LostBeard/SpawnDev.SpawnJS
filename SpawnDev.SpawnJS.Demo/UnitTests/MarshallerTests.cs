@@ -222,6 +222,7 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
             await FileSystemHandleTests.Run(TestAsync);
             await OPFSRangeReaderTests.Run(TestAsync);
             await OPFSFileWriterTests.Run(TestAsync);
+            await OPFSFileTests.Run(TestAsync);
             await ArrayOffsetTests.Run(TestAsync);
             await StreamPipeThroughTests.Run(TestAsync);
             await EventWrapperTests.Run(TestAsync);

@@ -14,7 +14,7 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
     {
         static SpawnJSRuntime JS => SpawnJSRuntime.Instance!;
 
-        static async Task InFolder(Func<FileSystemDirectoryHandle, Task> body)
+        internal static async Task InFolder(Func<FileSystemDirectoryHandle, Task> body)
         {
             using var navigator = JS.Get<Navigator>("navigator");
             using var storage = navigator.Storage;
@@ -34,7 +34,7 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
             }
         }
 
-        static async Task<byte[]?> Read(FileSystemDirectoryHandle folder, string name)
+        internal static async Task<byte[]?> Read(FileSystemDirectoryHandle folder, string name)
         {
             try
             {
@@ -45,26 +45,26 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
             }
             catch (JSException e) when (e.Name == "NotFoundError") { return null; }
         }
-        static async Task<string> Names(FileSystemDirectoryHandle folder)
+        internal static async Task<string> Names(FileSystemDirectoryHandle folder)
         {
             var names = new List<string>();
             foreach (var e in await folder.ValuesList()) { names.Add(e.Name); e.Dispose(); }
             names.Sort(StringComparer.Ordinal);
             return string.Join(",", names);
         }
-        static async Task<Exception> Throws<T>(Func<Task> body, string what) where T : Exception
+        internal static async Task<Exception> Throws<T>(Func<Task> body, string what) where T : Exception
         {
             var run = body();
             if (await Task.WhenAny(run, Task.Delay(8000)) != run) throw new Exception($"{what}: no end after 8 s");
             try { await run; } catch (T e) { return e; }
             throw new Exception($"{what} did not throw");
         }
-        static void Same(byte[]? got, byte[] want, string what)
+        internal static void Same(byte[]? got, byte[] want, string what)
         {
             if (got == null) throw new Exception($"{what}: there is no such file");
             if (!got.AsSpan().SequenceEqual(want)) throw new Exception($"{what}: {got.Length} bytes, {want.Length} expected{(got.Length == want.Length ? ", others" : "")}");
         }
-        static byte[] Bytes(int n, int seed) { var b = new byte[n]; new Random(seed).NextBytes(b); return b; }
+        internal static byte[] Bytes(int n, int seed) { var b = new byte[n]; new Random(seed).NextBytes(b); return b; }
 
         public static async Task Run(Func<string, Func<Task>, Task> testAsync)
         {
