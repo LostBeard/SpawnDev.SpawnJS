@@ -42,3 +42,15 @@ jobs:
       - uses: actions/download-artifact@v5
         with: { name: demo, path: wwwroot }
       - run: BROWSER=${{ matrix.browser }} node Tools/browser_tests.mjs wwwroot
+  modes:
+    strategy: { fail-fast: false, matrix: { mode: [plain, persistent, trimmed] } }
+    name: ${{ matrix.mode }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 10.0.x }
+      - run: dotnet workload install wasm-tools
+      - run: |
+          if [ ${{ matrix.mode }} = plain ]; then dotnet run --project SpawnJS.TestRunner; else dotnet run --project SpawnJS.TestRunner -- --${{ matrix.mode }}; fi
