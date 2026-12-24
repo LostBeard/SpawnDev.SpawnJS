@@ -280,6 +280,64 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                 finally { OPFSFileWriter.InWorker = null; }
             });
 
+            await testAsync("Report: the steps of one small file in the worker", async () =>
+            {
+                var worker = QuickWorker.CreateWorkersFromJS("""
+                    onmessage = async () => { try {
+                        const SIZE = 16384, N = 60, bytes = new Uint8Array(SIZE).fill(7), sum = new Map(), root = await navigator.storage.getDirectory();
+                        await root.getDirectoryHandle('steps', { create: true });
+                        let t = 0; const at = what => { const n = performance.now(); sum.set(what, (sum.get(what) ?? 0) + n - t); t = performance.now(); };
+                        for (const way of ['as it is', 'no flush', 'one lock, no look']) {
+                            const all0 = performance.now(), p = way + ': ', as = way === 'as it is', flush = way !== 'no flush', look = way !== 'one lock, no look';
+                            for (let i = 0; i < N; i++) {
+                                const d0 = await (await navigator.storage.getDirectory()).getDirectoryHandle('steps'); await d0.getFileHandle(way[0] + i, { create: true });
+                                t = performance.now();
+                                const whole = async () => {
+                                    if (look) at(p + 'lock 1');
+                                    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('steps'); at(p + 'folder');
+                                    const temp = await dir.getFileHandle(way[0] + i + '.writing', { create: true }); at(p + 'create');
+                                    const h = await temp.createSyncAccessHandle(); at(p + 'sync handle');
+                                    h.write(bytes, { at: 0 }); at(p + 'write');
+                                    const end = async () => {
+                                        if (look) at(p + 'lock 2');
+                                        if (flush) { h.flush(); at(p + 'flush'); }
+                                        h.close(); at(p + 'close');
+                                        if (look) { const w = await dir.getFileHandle(way[0] + i + '.writing'); at(p + 'handle again'); if ((await w.getFile()).size !== SIZE) throw new Error('size'); at(p + 'size'); }
+                                        await temp.move(dir, way[0] + i); at(p + 'move');
+                                    };
+                                    return end;
+                                };
+                                if (look) { const end = await navigator.locks.request('steps' + i, whole); at(p + 'unlock 1'); await navigator.locks.request('steps' + i, end); at(p + 'unlock 2'); }
+                                else { await navigator.locks.request('steps' + i, async () => { at(p + 'lock 1'); await (await whole())(); }); at(p + 'unlock 1'); }
+                            }
+                        }
+                        // createWritable as the page does it
+                        const dir = await root.getDirectoryHandle('steps'); 
+                        if (FileSystemFileHandle.prototype.createWritable) for (let i = 0; i < N; i++) {
+                            const h = await dir.getFileHandle('w' + i, { create: true }); t = performance.now();
+                            const w = await h.createWritable(); at('createWritable: open'); await w.write(bytes); at('createWritable: write'); await w.close(); at('createWritable: close');
+                        }
+                        await root.removeEntry('steps', { recursive: true });
+                        postMessage([...sum].map(([k, v]) => k + ' ' + (v / N).toFixed(2)).join('; '));
+                    } catch (e) { postMessage('failed: ' + e.name + ' ' + e.message); } };
+                    """, 1)[0];
+                var echo = QuickWorker.CreateWorkersFromJS("onmessage = e => postMessage('back');", 1)[0];
+                async Task<string> Send(Worker to)
+                {
+                    var done = new TaskCompletionSource<string>();
+                    Action<MessageEvent> on = e => { using (e) done.TrySetResult(e.GetData<string>()); };
+                    to.OnMessage += on; to.PostMessage("go");
+                    try { return await done.Task; } finally { to.OnMessage -= on; }
+                }
+                try
+                {
+                    foreach (var part in (await Send(worker)).Split("; ").GroupBy(x => x.Split(':')[0])) Console.WriteLine($"[report] steps, ms a file, {string.Join(",", part.Select(x => x.Substring(x.IndexOf(':') + 1)))}  ({part.Key})");
+                    await Send(echo); var sw = Stopwatch.StartNew(); for (int i = 0; i < 100; i++) await Send(echo);
+                    Console.WriteLine($"[report] steps, a message to a worker and back, from .NET: {sw.Elapsed.TotalMilliseconds / 100:F2} ms");
+                }
+                finally { worker.Terminate(); worker.Dispose(); echo.Terminate(); echo.Dispose(); }
+            });
+
             await testAsync("Report: many files, one after another, with the worker and with createWritable", async () =>
             {
                 foreach (var (size, count) in new[] { (16 << 10, 60), (256 << 10, 40), (3584 << 10, 12) })
