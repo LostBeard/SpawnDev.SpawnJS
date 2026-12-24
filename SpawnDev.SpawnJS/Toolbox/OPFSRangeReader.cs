@@ -546,7 +546,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         private static bool CanSend(FileSystemFileHandle handle)
         {
             try { using var copy = SpawnJSRuntime.Instance!.Call<FileSystemFileHandle, FileSystemFileHandle>("structuredClone", handle); return true; }
-            catch (JSException) { return false; }
+            catch (Exception) { return false; }      // a call that is not awaited throws .NET's own JSException, not the one of SpawnJS
         }
 
         private async Task OpenInWorkerAsync(Worker worker)
@@ -563,7 +563,10 @@ namespace SpawnDev.SpawnJS.Toolbox
             using var root = await storage.GetDirectory();
             var paths = new string[_handles.Count][];
             for (int i = 0; i < paths.Length; i++)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);     // the handles are gone then
                 paths[i] = (await root.Resolve(_handles[i]))?.ToArray() ?? throw new NotSupportedException("A file outside the page's own file system has no path to open it by");
+            }
             ObjectDisposedException.ThrowIf(_disposed, this);
             worker.PostMessage(new object[] { "open", _key, paths, starts, _workers, _alone });
             _openedInWorker = true;
