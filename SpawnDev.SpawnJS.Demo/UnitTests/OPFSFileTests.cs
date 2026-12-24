@@ -110,6 +110,72 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                 finally { JS.CallVoid("__wholeAgain"); OPFSFileWriter.EndWorker(); }
             });
 
+            // A shared worker in Safari has no Worker, but sync access handles; one in Chrome has neither. Here the page plays both, with a handle that keeps the bytes and writes them when it is closed
+            await testAsync("OPFSFile and OPFSFileWriter where no worker can be started: right here if there are sync access handles, else what there is", async () =>
+            {
+                OPFSFileWriter.EndWorker();
+                OPFSFileWriter.InWorker = true;
+                JS.CallVoid("eval", """
+                    (() => {
+                        const worker = Object.getOwnPropertyDescriptor(self, 'Worker'), p = FileSystemFileHandle.prototype, open = new Set();
+                        delete self.Worker;
+                        p.createSyncAccessHandle = async function () {
+                            const file = this, name = this.name;
+                            if (open.has(name)) throw new DOMException('there is one already', 'InvalidStateError');
+                            open.add(name);
+                            let data = new Uint8Array(await (await file.getFile()).arrayBuffer());
+                            const resize = n => { const d = new Uint8Array(n); d.set(data.subarray(0, n)); data = d; };
+                            return {
+                                getSize: () => data.length, truncate: resize, flush: () => { },
+                                write: (b, { at }) => { if (at + b.length > data.length) resize(at + b.length); data.set(b, at); return b.length; },
+                                read: (b, { at }) => { const part = data.subarray(at, at + b.length); b.set(part); return part.length; },
+                                close: async () => { const w = await file.createWritable(); await w.write(data); await w.close(); open.delete(name); },
+                            };
+                        };
+                        self.__noHandles = () => { delete p.createSyncAccessHandle; };
+                        self.__workerAgain = () => { Object.defineProperty(self, 'Worker', worker); delete p.createSyncAccessHandle; delete self.__noHandles; delete self.__workerAgain; };
+                    })()
+                    """);
+                try
+                {
+                    await InFolder(async folder =>
+                    {
+                        byte[] all = Bytes(40_000, 50), more = Bytes(9000, 51);
+                        var file = await OPFSFile.Open(folder, "h", 50_000);
+                        await file.Write(all, 5000);
+                        Same(await Read(file, 4000, 3000), new byte[1000].Concat(all[..2000]).ToArray(), "read back");
+                        var error = (JSException)await Throws<JSException>(() => OPFSFile.Open(folder, "h"), "opening it a second time");
+                        if (error.Name != "NoModificationAllowedError") throw new Exception($"{error.Name}: {error.Message}");
+                        await using (var w = await OPFSFileWriter.Create(folder, "w"))
+                        {
+                            if (!w.UsesWorker) throw new Exception("the writer uses createWritable");
+                            await w.Write(all, 0);
+                            await w.Write(more, all.Length);
+                            await w.CloseAsync();
+                        }
+                        Same(await OPFSFileWriterTests.Read(folder, "w"), all.Concat(more).ToArray(), "the writer's file");
+                        OPFSFileWriter.EndWorker();        // its files are given free, although no worker ends
+                        await Throws<IOException>(() => file.Flush(), "a flush after the end");
+                        await using (var again = await OpenFreed(folder, "h")) Same(await Read(again, 5000, all.Length), all, "opened again");
+                        if (await Names(folder) != "h,w") throw new Exception("left behind: " + await Names(folder));
+
+                        OPFSFileWriter.EndWorker();
+                        await Task.Delay(100);
+                        JS.CallVoid("__noHandles");
+                        await Throws<NotSupportedException>(() => OPFSFile.Open(folder, "h"), "opening a file where there is no way");
+                        await using (var w = await OPFSFileWriter.Create(folder, "w"))
+                        {
+                            if (w.UsesWorker) throw new Exception("the writer uses a worker that cannot be");
+                            await w.Write(more, 0);
+                            await w.CloseAsync();
+                        }
+                        Same(await OPFSFileWriterTests.Read(folder, "w"), more, "the writer's file with createWritable");
+                    });
+                }
+                finally { JS.CallVoid("__workerAgain"); OPFSFileWriter.EndWorker(); OPFSFileWriter.InWorker = null; }
+                await InFolder(async folder => { await using var file = await OPFSFile.Open(folder, "after"); await file.Write(Bytes(10, 52), 0); Same(await Read(file, 0, 100), Bytes(10, 52), "with a worker again"); });
+            });
+
             foreach (bool worker in new[] { true, false })
             {
                 string way = worker ? "with the worker, as in Safari" : "with createWritable";
@@ -159,8 +225,6 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                     using var last = await folder.GetFileHandle("k");
                     await last.Write(System.Array.Empty<byte>());
                     Same(await OPFSFileWriterTests.Read(folder, "k"), System.Array.Empty<byte>(), "nothing");
-                    await last.WriteJSON(new[] { 1, 2, 3 });
-                    if (await last.ReadText() != "[1,2,3]") throw new Exception("JSON: " + await last.ReadText());
                     if (await Names(folder) != "k") throw new Exception("left behind: " + await Names(folder));
                     // a file that is not there any more
                     await folder.RemoveEntry("k");

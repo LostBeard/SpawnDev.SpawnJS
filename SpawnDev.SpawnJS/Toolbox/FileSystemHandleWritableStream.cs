@@ -147,7 +147,7 @@ namespace SpawnDev.SpawnJS.Toolbox
                 try
                 {
                     if (InWorker != null) await InWorker.SetLength(value);
-                    else if (FSStream != null) await FSStream.Truncate(value);
+                    else if (FSStream != null) await Truncate(value);
                     else return;
                     _Length = value;
                 }
@@ -159,10 +159,22 @@ namespace SpawnDev.SpawnJS.Toolbox
             await Exclusive(async () =>
             {
                 if (InWorker != null) await OPFSWorker.AsJSException(() => InWorker.SetLength(value));
-                else if (FSStream != null) await FSStream.Truncate(value);
+                else if (FSStream != null) await Truncate(value);
                 else throw new Exception("Invalid state");
                 _Length = value;
             }, cancellationToken);
+        }
+        // The writer has to go first: while it has the stream, nothing else can use it
+        private async Task Truncate(long value)
+        {
+            if (Writer != null)
+            {
+                Writer.ReleaseLock();
+                Writer.Dispose();
+                Writer = null;
+            }
+            await FSStream!.Truncate(value);
+            _PositionReal = -1;     // it can have moved
         }
         long _PositionReal = 0;
         /// <inheritdoc/>

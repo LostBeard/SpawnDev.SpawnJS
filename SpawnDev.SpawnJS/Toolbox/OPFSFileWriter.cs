@@ -11,7 +11,8 @@ namespace SpawnDev.SpawnJS.Toolbox
     /// WORKAROUND: in Safari <c>createWritable()</c> leaves its temporary file on the disk after every successful <c>close()</c>, also when the file is removed later: https://bugs.webkit.org/show_bug.cgi?id=337393. Everything
     /// that is stored that way takes its space twice, where neither the page nor the user finds it. A sync access handle writes in place and leaves nothing.<br/>
     /// Writing in place means that a page that ends in the middle leaves a part of the file. So the worker writes under a name of its own, <c>name.number.writing</c> (<see cref="Ending"/>), and the file is renamed at the end. What a page
-    /// has left that way is removed or continued by the next writer of the same name (<see cref="Create"/>); who never writes that name again has to remove it.<br/>
+    /// has left that way is removed or continued by the next writer of the same name (<see cref="Create"/>), in this page if it was left before the first file of that directory was written here, else in the next one; who never writes that name
+    /// again has to remove it (<see cref="RemoveUnfinished(FileSystemDirectoryHandle)"/>).<br/>
     /// Several writers of one name, in one page or in several, do not touch each other: the one that closes last wins, in both ways. It has to be like that, because Safari does not protect a file that is being written: another page
     /// can rename it (27, measured), where Chrome refuses.
     /// </remarks>
@@ -23,7 +24,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         private readonly FileSystemDirectoryHandle _directory;      // a reference of its own
         private readonly string _name;
         private readonly int _key = OPFSWorker.NewKey();
-        private readonly Worker? _worker;                           // null: createWritable
+        private readonly IMessagePort? _worker;                           // null: createWritable
         private FileSystemWritableFileStream? _stream;
         private bool _ended;
         private string? _writing;                                   // the name it is written under, in the worker
@@ -53,7 +54,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// <summary>Whether this writer goes through the worker.</summary>
         public bool UsesWorker => _worker != null;
 
-        private OPFSFileWriter(FileSystemDirectoryHandle directory, string name, Worker? worker) { _directory = directory; _name = name; _worker = worker; }
+        private OPFSFileWriter(FileSystemDirectoryHandle directory, string name, IMessagePort? worker) { _directory = directory; _name = name; _worker = worker; }
 
         /// <summary>Begins to write <paramref name="name"/> in <paramref name="directory"/>.</summary>
         /// <param name="directory">The directory. The writer keeps a reference of its own.</param>
