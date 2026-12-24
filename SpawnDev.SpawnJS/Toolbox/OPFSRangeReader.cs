@@ -119,7 +119,9 @@ namespace SpawnDev.SpawnJS.Toolbox
                 }
                 const own = parts[0];
                 waits.push(readParts(r, own.files, own.ats, own.counts, own.to, out));
-                await Promise.all(waits);
+                // also when one fails: the memory may be the caller's, and after the answer nobody writes into it any more
+                const failed = (await Promise.allSettled(waits)).find(w => w.status === 'rejected');
+                if (failed) throw failed.reason;
                 return out;
             };
             // what another worker does for the first one
@@ -306,8 +308,8 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// <param name="offsets">Byte offsets into the files as one address space, in any order.</param>
         /// <param name="counts">The bytes to read at each offset.</param>
         /// <param name="into">
-        /// At least as large as all ranges together. When a call fails, or the reader is disposed meanwhile, workers may still be writing into it: use it again only after a call
-        /// that returned. Two calls at the same time need two of them.
+        /// At least as large as all ranges together. Nothing is written into it after the call has ended, with one exception: when the reader is disposed meanwhile, workers may
+        /// still be writing, so do not use it again then. Two calls at the same time need two of them.
         /// </param>
         /// <returns>A view of <paramref name="into"/>, valid until it is used again; where shared reads are not possible (<see cref="CanShare"/>), an ordinary array of its own.</returns>
         /// <exception cref="ArgumentException"><paramref name="into"/> is smaller than all ranges together.</exception>
