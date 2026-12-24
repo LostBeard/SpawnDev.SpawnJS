@@ -275,7 +275,8 @@ namespace SpawnDev.SpawnJS.Toolbox
             var worker = path == null ? null : GetWorker();
             if (worker == null) return 0;
             using var sweeper = new OPFSFileWriter(directory.JSRefCopy<FileSystemDirectoryHandle>(), "unfinished files", worker) { _ended = true };
-            try { return (await sweeper.Ask("sweep", new object[] { path!.ToArray() })).Size;     // an array alone would be taken for the arguments }
+            // an array alone would be taken for the arguments
+            try { return (await sweeper.Ask("sweep", new object[] { path!.ToArray() })).Size; }
             finally { sweeper._directory.Dispose(); }
         }
 
