@@ -26,7 +26,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         // shared: the result lies over a SharedArrayBuffer and every worker reads straight into its places there; the first one only waits. true: over one of
         // its own; a SharedArrayBuffer: at the beginning of that one.
         // Firefox now and then cannot read a message that one worker sent to another through a port: the receiver gets a "messageerror" that says neither what was in it nor from which read
-        // (157 and 159; rare: 2 of 20,000 in one run, none of 90,000 in another; never seen in Chrome). The first worker would wait forever. So every worker counts what comes through its port, tells
+        // (159 on macOS: 5 of about 250 page loads with this reader's tests hung; what sets it off is not known; never seen in Chrome). The first worker would wait forever. So every worker counts what comes through its port, tells
         // the number of a message that was lost, and gets it again; that is why the first one keeps what it sent until a later answer shows that it has arrived.
         // When an answer was lost, the first one asks what the worker is still reading; the answers to all other reads are gone, and those are read again. They do not fail: a read
         // that is still running would write into memory the caller has back already.
