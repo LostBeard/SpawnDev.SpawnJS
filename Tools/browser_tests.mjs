@@ -1,6 +1,6 @@
-// The Demo's test suite in the real Safari, on a Mac, or in Firefox: [BROWSER=firefox] node Tools/browser_tests.mjs <published wwwroot> [filter]
-// Serves the page itself, cross-origin isolated (require-corp: Safari does not know credentialless), and drives the browser over WebDriver ("sudo safaridriver --enable" once; geckodriver for Firefox). WebDriver has no access to the console,
-// so the served page keeps its lines. SpawnJS.TestRunner does the same for Chrome.
+// The Demo's test suite in the real Safari, on a Mac, or in Firefox or Chrome: [BROWSER=firefox|chrome] node Tools/browser_tests.mjs <published wwwroot> [filter]
+// Serves the page itself, cross-origin isolated (require-corp: Safari does not know credentialless), and drives the browser over WebDriver ("sudo safaridriver --enable" once; geckodriver, chromedriver). WebDriver has no access to the console,
+// so the served page keeps its lines.
 import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import { spawn } from 'node:child_process'
 const root = path.resolve(process.argv[2]), filter = process.argv[3] ?? '', port = 8123, driverPort = 4456, sleep = s => new Promise(r => setTimeout(r, s * 1000))
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.css': 'text/css', '.dat': 'application/octet-stream' }
@@ -11,12 +11,12 @@ http.createServer((q, r) => {
   let body = fs.readFileSync(file); if (file.endsWith('index.html')) body = Buffer.from(body.toString().replace(/<head[^>]*>/i, m => m + keep))
   r.writeHead(200, { 'Content-Type': types[path.extname(file)] ?? 'application/octet-stream', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp', 'Cross-Origin-Resource-Policy': 'same-origin', 'Cache-Control': 'no-store' }).end(body)
 }).listen(port, '127.0.0.1')
-const firefox = process.env.BROWSER === 'firefox', gecko = process.env.GECKOWEBDRIVER ? path.join(process.env.GECKOWEBDRIVER, 'geckodriver') : 'geckodriver'
-const driver = firefox ? spawn(gecko, ['--port', String(driverPort)], { stdio: 'ignore' }) : spawn('safaridriver', ['-p', String(driverPort)], { stdio: 'ignore' }); await sleep(2)
+const which = process.env.BROWSER ?? 'safari', at = (folder, name) => folder ? path.join(folder, name) : name
+const driver = { safari: () => spawn('safaridriver', ['-p', `${driverPort}`], { stdio: 'ignore' }), firefox: () => spawn(at(process.env.GECKOWEBDRIVER, 'geckodriver'), ['--port', `${driverPort}`], { stdio: 'ignore' }), chrome: () => spawn(at(process.env.CHROMEWEBDRIVER, 'chromedriver'), [`--port=${driverPort}`], { stdio: 'ignore' }) }[which](); await sleep(2)
 const call = async (method, at, body) => { const r = await fetch(`http://localhost:${driverPort}${at}`, { method, headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) }), j = await r.json(); if (j.value?.error) throw new Error(`${j.value.error}: ${j.value.message}`); return j.value }
 let failed = 1, session = ''
 try {
-  const s = await call('POST', '/session', { capabilities: { alwaysMatch: firefox ? { browserName: 'firefox', 'moz:firefoxOptions': { args: ['-headless'] } } : { browserName: 'safari' } } }); session = `/session/${s.sessionId}`; console.log(`${firefox ? 'Firefox' : 'Safari'} ${s.capabilities.browserVersion} on ${s.capabilities['safari:platformVersion'] ?? s.capabilities.platformName}`)
+  const s = await call('POST', '/session', { capabilities: { alwaysMatch: { safari: { browserName: 'safari' }, firefox: { browserName: 'firefox', 'moz:firefoxOptions': { args: ['-headless'] } }, chrome: { browserName: 'chrome', 'goog:chromeOptions': { args: ['--headless=new'] } } }[which] } }); session = `/session/${s.sessionId}`; console.log(`${which} ${s.capabilities.browserVersion} on ${s.capabilities['safari:platformVersion'] ?? s.capabilities.platformName}`)
   await call('POST', session + '/url', { url: `http://localhost:${port}/?tests=${encodeURIComponent(filter)}` }); let seen = 0, last = Date.now(), end = false
   while (!end && Date.now() - last < 120000) {
     await sleep(1); const lines = await call('POST', session + '/execute/sync', { script: `return [self.crossOriginIsolated, ...self.__lines.slice(${seen})]`, args: [] }); if (!seen) console.log(`cross-origin isolated: ${lines[0]}`)

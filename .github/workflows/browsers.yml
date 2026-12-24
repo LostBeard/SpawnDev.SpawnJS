@@ -1,4 +1,4 @@
-name: Tests in Safari and Firefox
+name: Tests in Safari, Firefox and Chrome
 on:
   workflow_dispatch:
     inputs:
@@ -31,21 +31,14 @@ jobs:
         with: { name: demo, path: wwwroot }
       - run: sudo safaridriver --enable
       - run: node Tools/browser_tests.mjs wwwroot "${{ inputs.filter || 'OPFS' }}"
-  firefox:
+  others:
     needs: publish
+    strategy: { fail-fast: false, matrix: { browser: [firefox, chrome] } }
+    name: ${{ matrix.browser }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
         with: { name: demo, path: wwwroot }
-      - run: BROWSER=firefox node Tools/browser_tests.mjs wwwroot "${{ inputs.filter || 'OPFS' }}"
-  chrome:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-dotnet@v5
-        with: { dotnet-version: 10.0.x }
-      - run: dotnet workload install wasm-tools
-      - run: dotnet run --project SpawnJS.TestRunner -- "${{ inputs.filter || 'OPFS' }}" --persistent
+      - run: BROWSER=${{ matrix.browser }} node Tools/browser_tests.mjs wwwroot "${{ inputs.filter || 'OPFS' }}"
