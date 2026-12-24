@@ -2,7 +2,11 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
-## Unreleased
+## SpawnDev.SpawnJS.Blazor 3.0.20 - 2026-12-24
+
+- **Built on SpawnDev.SpawnJS 3.0.20; no change of its own.**
+
+## SpawnDev.SpawnJS 3.0.20 - 2026-12-24
 
 - **Fixed: a read of `OPFSRangeReader` could wait forever in Firefox.** Firefox now and then cannot read a message that one worker sent to another through a port: the receiver gets a `messageerror`, and nobody
   listened for it. The reader's workers now report a message that was lost, and get it again; when an answer was lost, the read is asked for again. When that does not help, the read comes through blob slices. Rare, and what sets it off
@@ -12,6 +16,7 @@ All notable changes to SpawnDev.SpawnJS.
 - **Fixed: in Safari a view of a part of a buffer stored the whole buffer.** Safari's `FileSystemWritableFileStream.write` writes all bytes under a typed array or `DataView`, 1,000 for a view of 200 of them (27 on macOS;
   iPadOS and iOS too). `FileSystemWritableFileStream.Write` and `FileSystemHandleWritableStream` hand such a view over as a copy of its own bytes now. The latter wrote .NET
   bytes as a view of the program's memory, so all of that memory went into the file. Whoever calls `GetWriter()` on such a stream has to do that themselves.
+  Files that were written wrong stay wrong: delete them, or write them again. (Found by Lore on real Safari; the tests make Chrome write like Safari.)
 
 ## SpawnDev.SpawnJS.Blazor 3.0.19 - 2026-12-24
 
