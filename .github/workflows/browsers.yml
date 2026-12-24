@@ -1,0 +1,42 @@
+name: Tests in Safari and Firefox
+on:
+  workflow_dispatch:
+    inputs:
+      filter:
+        description: run tests whose name contains this (empty for all)
+        default: ''
+  push:
+    branches: [lore/safari-tests]
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 10.0.x }
+      - run: dotnet workload install wasm-tools
+      - run: dotnet publish SpawnDev.SpawnJS.Demo -c Release --nologo -o out
+      - uses: actions/upload-artifact@v5
+        with: { name: demo, path: out/wwwroot }
+  safari:
+    needs: publish
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { name: demo, path: wwwroot }
+      - run: sudo safaridriver --enable
+      - run: node Tools/browser_tests.mjs wwwroot "${{ inputs.filter || 'OPFS' }}"
+  firefox:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { name: demo, path: wwwroot }
+      - run: BROWSER=firefox node Tools/browser_tests.mjs wwwroot "${{ inputs.filter || 'OPFS' }}"

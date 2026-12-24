@@ -220,14 +220,15 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                     finally { JS.CallVoid("__wholeAgain"); OPFSFileWriter.EndWorker(); OPFSFileWriter.InWorker = null; }
                 });
 
-            await testAsync("OPFSFileWriter asks the browser: createWritable here, the worker where a handle cannot be cloned", async () =>
+            await testAsync("OPFSFileWriter asks the browser: createWritable where a handle can be cloned, else the worker", async () =>
             {
                 await InFolder(async folder =>
                 {
                     OPFSFileWriter.InWorker = null;
                     try
                     {
-                        await using (var w = await OPFSFileWriter.Create(folder, "h")) if (w.UsesWorker) throw new Exception("this browser clones handles, and the writer went to the worker");
+                        bool clones = true; try { JS.CallVoid("structuredClone", folder); } catch { clones = false; }      // not in Safari
+                        await using (var w = await OPFSFileWriter.Create(folder, "h")) if (w.UsesWorker == clones) throw new Exception($"this browser clones handles: {clones}, the writer uses the worker: {w.UsesWorker}");
                         OPFSFileWriter.InWorker = null;
                         JS.CallVoid("eval", "(() => { const clone = self.structuredClone; self.structuredClone = (x, ...t) => { if (x instanceof FileSystemHandle) throw new DOMException('The object can not be cloned.', 'DataCloneError'); return clone(x, ...t); }; self.__cloneAsBefore = () => { self.structuredClone = clone; delete self.__cloneAsBefore; }; })()");
                         try { await using var w = await OPFSFileWriter.Create(folder, "i"); if (!w.UsesWorker) throw new Exception("the browser refuses to clone a handle, and the writer did not notice"); }

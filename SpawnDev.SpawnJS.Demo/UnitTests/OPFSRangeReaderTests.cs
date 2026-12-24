@@ -53,6 +53,21 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
             }
         }
 
+        // A file changed under the reader: an error, or the bytes it had when the reader was made, never others. Chrome and Firefox refuse to read an old File; Safari reads other bytes, so the reader has to look itself
+        static async Task NeverWrong(OPFSRangeReader reader, byte[] all, long[] offsets, int count, bool shared, string what)
+        {
+            Uint8Array got;
+            try { got = await reader.ReadRangesAsync(offsets, count, shared); } catch (Exception) { return; }
+            using (got)
+            {
+                var bytes = got.ReadBytes();
+                if (bytes.Length != offsets.Length * count) throw new Exception($"{what}: {bytes.Length} bytes for {offsets.Length * count}, and no error");
+                for (int r = 0; r < offsets.Length; r++)
+                    if (!bytes.AsSpan(r * count, count).SequenceEqual(all.AsSpan((int)offsets[r], count))) throw new Exception($"{what}: WRONG BYTES in range {r}, and no error");
+            }
+            Console.WriteLine($"[report] {what}: gave the bytes from before the change");
+        }
+
         static async Task Check(OPFSRangeReader reader, byte[] all, long[] offsets, int[]? counts, int each, string what, bool? shared = null)
         {
             using var got = shared is bool s ? (counts == null ? await reader.ReadRangesAsync(offsets, each, s) : await reader.ReadRangesAsync(offsets, counts, s))
@@ -297,7 +312,7 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                         using var reader = await OPFSRangeReader.Open(files);
                         using (var w = await files[bad].CreateWritable()) { await w.Write(new byte[10]); await w.Close(); }      // shorter than when the reader looked
                         var offsets = new long[24]; for (int i = 0; i < offsets.Length; i++) offsets[i] = i * 9000L / 4 + 50;
-                        var read = Throws<Exception>(async () => { using var got = await reader.ReadRangesAsync(offsets, 2000, true); }, $"file {bad} changed, a read over all files");
+                        var read = NeverWrong(reader, all, offsets, 2000, true, $"file {bad} changed, a read over all files");
                         if (await Task.WhenAny(read, Task.Delay(10000)) != read) throw new Exception($"file {bad} changed: the read does not end");
                         await read;
                     });
@@ -348,6 +363,32 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                 });
             });
 
+            // A worker opens a file at the first read in it, not when the reader is made. What was put in its place meanwhile must not be read, whatever its size (Data, 2026-12-24)
+            await testAsync("OPFSRangeReader never gives the bytes of a file that was put in the place of its own", async () =>
+            {
+                foreach (bool readOnly in new[] { true, false })
+                    foreach (bool shared in new[] { false, true })
+                        foreach (int more in new[] { 0, 500, -500 })      // as long, longer, shorter
+                        {
+                            OPFSRangeReader.ReadOnlyHandlesEnabled = readOnly;
+                            try
+                            {
+                                await WithFiles(new[] { 6000, 7000, 8000 }, async (_, files, all) =>
+                                {
+                                    using var reader = await OPFSRangeReader.Open(files);
+                                    await Task.Delay(30);           // the time of change has to be another one
+                                    using (var w = await files[1].CreateWritable()) { await w.Write(new byte[7000 + more]); await w.Close(); }
+                                    await NeverWrong(reader, all, new long[] { 6100, 100, 9000, 20_000 }, 900, shared, $"a file replaced by one {more} bytes longer (read-only handles {readOnly}, shared {shared})");
+                                    // the files that are still the same can be read, by this reader or a new one
+                                    using var fresh = await OPFSRangeReader.Open(new[] { files[0], files[2] });
+                                    var rest = new byte[14_000]; all.AsSpan(0, 6000).CopyTo(rest); all.AsSpan(13_000, 8000).CopyTo(rest.AsSpan(6000));
+                                    await Check(fresh, rest, new long[] { 0, 5950, 13_000 }, null, 72, "the others");
+                                });
+                            }
+                            finally { OPFSRangeReader.ReadOnlyHandlesEnabled = true; }
+                        }
+            });
+
             // Safari cannot send a file handle to a worker (DataCloneError in 27 and 26, measured 2026-12-24): every reader fell back to slices there. This browser is made to refuse handles for the test
             await testAsync("OPFSRangeReader opens files by their path where the browser does not send handles to a worker", async () =>
             {
@@ -391,7 +432,17 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                         {
                             using (var w = await files[2].CreateWritable()) { await w.Write(new byte[123]); await w.Close(); }
                             long at = 0; for (int i = 0; i < 2; i++) at += sizes[i];
-                            await Throws<Exception>(async () => { using var got = await reader.ReadRangesAsync(new[] { at + 10 }, 72); }, "a read of a file that was replaced");
+                            await NeverWrong(reader, all, new[] { at + 10 }, 72, false, "a read of a file that was replaced");
+                        }
+                        // the same size: nothing but the time tells it
+                        await Task.Delay(30);
+                        using (var reader = await OPFSRangeReader.Open(files.GetRange(3, 2)))
+                        {
+                            long before = 0; for (int i = 0; i < 3; i++) before += sizes[i];
+                            await Task.Delay(30);
+                            using (var w = await files[4].CreateWritable()) { await w.Write(new byte[sizes[4]]); await w.Close(); }
+                            var old = all.AsSpan((int)before, sizes[3] + sizes[4]).ToArray();
+                            await NeverWrong(reader, old, new[] { sizes[3] + 10L }, 72, false, "a read of a file that was replaced by one of the same size");
                         }
                     });
                     // no path: slices

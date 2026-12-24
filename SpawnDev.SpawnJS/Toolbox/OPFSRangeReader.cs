@@ -19,9 +19,10 @@ namespace SpawnDev.SpawnJS.Toolbox
     public sealed class OPFSRangeReader : IDisposable
     {
         // Every worker runs this script. The page talks to the first one only:
-        // [ 'open', reader, files, starts, workers, alone ], [ 'read', reader, id, offsets, counts (one number or an Int32Array), shared ], [ 'close', reader ],
+        // [ 'open', reader, files, starts, workers, alone, modified ], [ 'read', reader, id, offsets, counts (one number or an Int32Array), shared ], [ 'close', reader ],
         // [ 'kid', port ]; answers { id, bytes, error }. starts: the first byte of each file, then the total length.
         // files: their handles, or their paths, each an array of names from the root of the page's file system, where the browser does not send handles to a worker.
+        // modified: when each file was changed last, as the reader saw it.
         // The first worker splits a read over the others, through their ports, and puts the bytes in the caller's order. A sync handle reads one
         // range at a time, so the workers are what gives a cold disk several reads to do at once.
         // shared: the result lies over a SharedArrayBuffer and every worker reads straight into its places there; the first one only waits. true: over one of
@@ -42,7 +43,7 @@ namespace SpawnDev.SpawnJS.Toolbox
                 if (call) { call.at = kid.sent; call.message = message; }
                 kid.port.postMessage(lose > 0 && lose-- ? 'lose' : message);     // nothing is transferred: it may be needed again
             };
-            const openMessage = r => ['open', r.key, r.files, r.starts, r.workers, r.alone];
+            const openMessage = r => ['open', r.key, r.files, r.starts, r.workers, r.alone, r.modified];
             const fromKid = (kid, { id, bytes, error, lost, unknown, at, reading }) => {
                 if (reading) {      // see onmessageerror; what was sent after the question is none of its business
                     for (const [other, call] of [...calls]) {
@@ -74,21 +75,27 @@ namespace SpawnDev.SpawnJS.Toolbox
             };
             let shares = false;     // read-only handles: several workers can have the same file open. Elsewhere a handle locks it for everyone
             const mode = { get mode() { shares = true; return 'read-only'; } };
-            // by path: another file can have taken its place since the reader was made, and one of another size would give wrong bytes
-            const openPath = async (r, i, options) => {
-                const path = r.files[i], last = path.length - 1;
+            const byPath = async path => {
                 let at = await navigator.storage.getDirectory();
-                for (let k = 0; k < last; k++) at = await at.getDirectoryHandle(path[k]);
-                const handle = await (await at.getFileHandle(path[last])).createSyncAccessHandle(options);
-                const size = handle.getSize(), right = r.starts[i + 1] - r.starts[i];
-                if (size !== right) { handle.close(); throw new Error(`file ${i} has ${size} bytes now, not ${right}`); }
-                return handle;
+                for (const name of path.slice(0, -1)) at = await at.getDirectoryHandle(name);
+                return at.getFileHandle(path[path.length - 1]);
+            };
+            // A handle and a path both stand for a name: another file can have taken its place since the reader was made, and would give wrong bytes. It is locked by now, so what getFile says is what will be read
+            const ours = async (r, i, file, opening) => {
+                const handle = await opening;
+                try {
+                    const now = await (await file).getFile();
+                    if (now.size !== r.starts[i + 1] - r.starts[i] || now.lastModified !== r.modified[i]) throw new Error(`file ${i} has changed since the reader was opened`);
+                    return handle;
+                } catch (e) { handle.close(); throw e; }
             };
             const handleOf = (r, i) => {
                 if (!r || r.closed) throw new Error('the reader is closed');
                 if (r.handles[i]) return r.handles[i];
                 const options = r.alone ? undefined : mode;
-                const handle = r.handles[i] = Array.isArray(r.files[i]) ? openPath(r, i, options) : r.files[i].createSyncAccessHandle(options);
+                const file = Array.isArray(r.files[i]) ? byPath(r.files[i]) : r.files[i];
+                // with a handle it is asked for at once: the browser reads the mode during the call, and the reads below look at it
+                const handle = r.handles[i] = ours(r, i, file, Array.isArray(r.files[i]) ? file.then(f => f.createSyncAccessHandle(options)) : file.createSyncAccessHandle(options));
                 handle.catch(() => { r.handles[i] = null; });   // locked now, perhaps not at the next read
                 return handle;
             };
@@ -213,7 +220,7 @@ namespace SpawnDev.SpawnJS.Toolbox
                 }
                 if (op === 'open') {
                     if (readers.has(key)) return;       // sent twice, see fromKid
-                    readers.set(key, { key, files: a, starts: b, workers: c, alone: d, handles: [], closed: false });
+                    readers.set(key, { key, files: a, starts: b, workers: c, alone: d, modified: e, handles: [], closed: false });
                     for (const kid of kids) tell(kid, data);
                     return;
                 }
@@ -261,6 +268,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         private readonly List<FileSystemFileHandle> _handles;
         private readonly Blob _blob; // the files, one after another
         private readonly long[] _starts;
+        private readonly long[] _modified;     // when each file was changed last, in ms
         private readonly int _workers = WorkerCount;
         private bool _openedInWorker, _disposed;
         private Task? _opening;
@@ -304,9 +312,9 @@ namespace SpawnDev.SpawnJS.Toolbox
         }
         private static int s_workerCount = 8;
 
-        private OPFSRangeReader(List<FileSystemFileHandle> handles, Blob blob, long[] starts)
+        private OPFSRangeReader(List<FileSystemFileHandle> handles, Blob blob, long[] starts, long[] modified)
         {
-            _handles = handles; _blob = blob; _starts = starts;
+            _handles = handles; _blob = blob; _starts = starts; _modified = modified;
             UsesSyncAccess = SyncAccessEnabled && !s_workerFailed && SpawnJSRuntime.Instance!.Has("Worker");
         }
 
@@ -322,6 +330,7 @@ namespace SpawnDev.SpawnJS.Toolbox
             var handles = new List<FileSystemFileHandle>(files.Count);
             var parts = new List<Blob>(files.Count);
             var starts = new long[files.Count + 1];
+            var modified = new long[files.Count];
             try
             {
                 for (int i = 0; i < files.Count; i++)
@@ -330,8 +339,9 @@ namespace SpawnDev.SpawnJS.Toolbox
                     var part = await handles[i].GetFile();
                     parts.Add(part);
                     starts[i + 1] = starts[i] + part.Size;
+                    modified[i] = part.LastModified;
                 }
-                return new OPFSRangeReader(handles, new Blob((IEnumerable<Blob>)parts), starts);
+                return new OPFSRangeReader(handles, new Blob((IEnumerable<Blob>)parts), starts, modified);
             }
             catch
             {
@@ -478,9 +488,31 @@ namespace SpawnDev.SpawnJS.Toolbox
                         ObjectDisposedException.ThrowIf(_disposed, this); // disposed while the slices were read
                     }
                 }
+                await ThrowIfChanged(offsets, counts, each);
                 return result;
             }
             catch { result.Dispose(); throw; }
+        }
+
+        // Safari reads a File whose file was replaced since: other bytes, and no error (27.2, measured 2026-12-24; Chrome and Firefox refuse). Asked after the read, so that a change during it is seen too
+        private async Task ThrowIfChanged(long[] offsets, int[]? counts, int each)
+        {
+            var touched = new SortedSet<int>();
+            for (int i = 0; i < offsets.Length; i++)
+            {
+                long at = offsets[i], end = at + (counts == null ? each : counts[i]);
+                if (end == at) continue;
+                int f = System.Array.BinarySearch(_starts, at);
+                if (f < 0) f = ~f - 1;                                              // the file this offset lies in
+                while (f + 1 < _handles.Count && _starts[f + 1] <= at) f++;          // past files of no bytes
+                for (; f < _handles.Count && _starts[f] < end; f++) if (_starts[f + 1] > _starts[f]) touched.Add(f);
+            }
+            foreach (int f in touched)
+            {
+                using var now = await _handles[f].GetFile();
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (now.Size != _starts[f + 1] - _starts[f] || now.LastModified != _modified[f]) throw new IOException($"File {f} of this reader ({now.Name}) has changed since the reader was opened");
+            }
         }
 
         private async Task ReadSliceAsync(long offset, int count, Uint8Array result, long pos)
@@ -552,9 +584,10 @@ namespace SpawnDev.SpawnJS.Toolbox
         private async Task OpenInWorkerAsync(Worker worker)
         {
             using var starts = new Float64Array(System.Array.ConvertAll(_starts, o => (double)o));
+            using var modified = new Float64Array(System.Array.ConvertAll(_modified, o => (double)o));
             if (SendHandles ??= CanSend(_handles[0]))
             {
-                worker.PostMessage(new object[] { "open", _key, _handles.ToArray(), starts, _workers, _alone });
+                worker.PostMessage(new object[] { "open", _key, _handles.ToArray(), starts, _workers, _alone, modified });
                 _openedInWorker = true;
                 return;
             }
@@ -568,7 +601,7 @@ namespace SpawnDev.SpawnJS.Toolbox
                 paths[i] = (await root.Resolve(_handles[i]))?.ToArray() ?? throw new NotSupportedException("A file outside the page's own file system has no path to open it by");
             }
             ObjectDisposedException.ThrowIf(_disposed, this);
-            worker.PostMessage(new object[] { "open", _key, paths, starts, _workers, _alone });
+            worker.PostMessage(new object[] { "open", _key, paths, starts, _workers, _alone, modified });
             _openedInWorker = true;
         }
 
