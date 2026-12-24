@@ -6,7 +6,7 @@ on:
         description: run tests whose name contains this (empty for all)
         default: ''
   push:
-    branches: ['lore/**']
+    branches: [data/run-all]
 permissions:
   contents: read
 jobs:
@@ -30,7 +30,7 @@ jobs:
       - uses: actions/download-artifact@v5
         with: { name: demo, path: wwwroot }
       - run: sudo safaridriver --enable
-      - run: node Tools/browser_tests.mjs wwwroot "${{ inputs.filter || 'OPFS' }}"
+      - run: node Tools/browser_tests.mjs wwwroot
   others:
     needs: publish
     strategy: { fail-fast: false, matrix: { browser: [firefox, chrome] } }
@@ -41,4 +41,4 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
         with: { name: demo, path: wwwroot }
-      - run: BROWSER=${{ matrix.browser }} node Tools/browser_tests.mjs wwwroot "${{ inputs.filter || 'OPFS' }}"
+      - run: BROWSER=${{ matrix.browser }} node Tools/browser_tests.mjs wwwroot
