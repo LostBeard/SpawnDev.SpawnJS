@@ -130,8 +130,7 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                             var w = await OPFSFileWriter.Create(folder, "c");
                             await w.Write(all.AsMemory(0, 40_000), 0);
                             OPFSFileWriter.EndWorker();
-                            await Throws<IOException>(() => w.Write(all.AsMemory(40_000, 10), 40_000), "a write to a worker that has ended");
-                            w.Dispose();
+                            // the page is gone: nobody gives the writer up
                             if (await Names(folder) != "c" + OPFSFileWriter.Ending) throw new Exception("there is: " + await Names(folder));
                             OPFSFileWriter? next = null;
                             for (int tries = 0; next == null; tries++)      // the lock of the ended worker goes a moment later
@@ -172,18 +171,54 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                         var write = late.Write(all, 0);
                         OPFSFileWriter.EndWorker();
                         await Throws<IOException>(() => write, "a write whose worker ended");
-                        late.Dispose();
-                        // a message that cannot be read, on either side
-                        await using var lost = await OPFSFileWriter.Create(folder, "g");
-                        JS.CallVoid("eval", "(() => { const p = Worker.prototype, send = p.postMessage; p.postMessage = function () { p.postMessage = send; this.dispatchEvent(new MessageEvent('messageerror')); }; })()");
-                        await Throws<IOException>(() => lost.Write(all, 0), "a write whose message was lost");
-                        await lost.Write(all, 0);      // the next one is written
-                        await lost.CloseAsync();
-                        Same(await Read(folder, "g"), all, "after a lost message");
+                        await Throws<IOException>(() => late.CloseAsync(), "closing after that");
+                        // a message that cannot be read ends the worker, and its locks with it: the next writer of the same name is free. Each kind of message once
+                        foreach (var lost in new[] { "write", "close", "abort" })
+                        {
+                            var w = await OPFSFileWriter.Create(folder, "g");
+                            if (lost != "write") await w.Write(all, 0);
+                            JS.CallVoid("eval", "(() => { const p = Worker.prototype, send = p.postMessage; p.postMessage = function (m, ...t) { if (m[0] !== '" + lost + "') return send.call(this, m, ...t); p.postMessage = send; this.dispatchEvent(new MessageEvent('messageerror')); }; })()");
+                            if (lost == "write") { await Throws<IOException>(() => w.Write(all, 0), "a write whose message was lost"); await Throws<IOException>(() => w.CloseAsync(), "closing after it"); }
+                            else if (lost == "close") await Throws<IOException>(() => w.CloseAsync(), "a close whose message was lost");
+                            else await w.AbortAsync();
+                            if (await Names(folder) != "d,e") throw new Exception($"after a lost {lost}: {await Names(folder)}");
+                            await using var next = await OPFSFileWriter.Create(folder, "g");
+                            await next.Write(all, 0);
+                            await next.CloseAsync();
+                            Same(await Read(folder, "g"), all, $"the next writer after a lost {lost}");
+                            await folder.RemoveEntry("g");
+                        }
                     });
                 }
                 finally { OPFSFileWriter.InWorker = null; }
             });
+
+            // A full disk: a write that fails, or writes less than it was given. The file must not get its name, whatever is written afterwards
+            foreach (var (way, worker, fault) in new[] { ("in the worker, too few bytes", true, "return write.call(this, d.subarray(0, 100), o)"), ("in the worker, an error", true, "throw new DOMException('no room', 'QuotaExceededError')"), ("with createWritable", false, "") })
+                await testAsync($"OPFSFileWriter {way}: after a failed write the file is given up, not closed", async () =>
+                {
+                    OPFSFileWriter.InWorker = worker;
+                    OPFSFileWriter.EndWorker();        // the next one starts with the fault in it
+                    JS.CallVoid("eval", worker
+                        ? "(() => { const B = self.Blob; self.Blob = new Proxy(B, { construct(t, [parts, o]) { if (typeof parts?.[0] === 'string' && parts[0].includes('createSyncAccessHandle')) parts = [`{ const p = FileSystemSyncAccessHandle.prototype, write = p.write; let n = 0; p.write = function (d, o) { if (++n === 2) { " + fault + "; } return write.call(this, d, o); }; }\n`, ...parts]; return new t(parts, o); } }); self.__wholeAgain = () => { self.Blob = B; delete self.__wholeAgain; }; })()"
+                        : "(() => { const p = FileSystemWritableFileStream.prototype, write = p.write; let n = 0; p.write = function (d) { return ++n === 2 ? Promise.reject(new DOMException('no room', 'QuotaExceededError')) : write.call(this, d); }; self.__wholeAgain = () => { p.write = write; delete self.__wholeAgain; }; })()");
+                    try
+                    {
+                        await InFolder(async folder =>
+                        {
+                            var all = Bytes(30_000, 11);
+                            var w = await OPFSFileWriter.Create(folder, "full");
+                            await w.Write(all.AsMemory(0, 10_000), 0);
+                            var first = await Throws<Exception>(() => w.Write(all.AsMemory(10_000, 10_000), 10_000), "the write that fails");
+                            await w.Write(all.AsMemory(20_000, 10_000), 20_000);       // there was room again
+                            var closing = await Throws<IOException>(() => w.CloseAsync(), "closing a file with a hole");
+                            if (!closing.Message.Contains(first.Message)) throw new Exception($"it does not say why: {closing.Message}");
+                            if (await Read(folder, "full") is { Length: > 0 } got) throw new Exception($"the name has {got.Length} bytes");
+                            if ((await Names(folder)).Contains(OPFSFileWriter.Ending)) throw new Exception("left behind: " + await Names(folder));
+                        });
+                    }
+                    finally { JS.CallVoid("__wholeAgain"); OPFSFileWriter.EndWorker(); OPFSFileWriter.InWorker = null; }
+                });
 
             await testAsync("OPFSFileWriter asks the browser: createWritable here, the worker where a handle cannot be cloned", async () =>
             {

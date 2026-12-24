@@ -69,11 +69,16 @@ namespace SpawnDev.SpawnJS.Toolbox
         private readonly Worker? _worker;                           // null: createWritable
         private FileSystemWritableFileStream? _stream;
         private bool _ended;
+        private Exception? _failed;                                 // the first write that failed: the file has a hole then, and must not get its name
 
         /// <summary>
         /// Whether files are written through a worker. Null (the default) asks the browser once: true where it refuses to clone a file handle, which is WebKit today, else false. Chrome and Firefox lose nothing that way: their
         /// <c>createWritable()</c> cleans up after itself. Set it for tests or to compare.
         /// </summary>
+        /// <remarks>
+        /// Not cloning a handle and leaving temporary files are two faults that have nothing to do with each other; the first one is only how a browser with the second is recognized, as a page cannot see the second. When WebKit repairs
+        /// the first one before https://bugs.webkit.org/show_bug.cgi?id=337393, the files stay again without a word: look at that bug before changing anything here.
+        /// </remarks>
         public static bool? InWorker { get; set; }
 
         /// <summary>How many bytes the file has so far: up to the last one written, or found when going on.</summary>
@@ -90,7 +95,9 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// False: from nothing. True: with the bytes there are, of which <see cref="Length"/> says how many; that is what an earlier writer in a worker left when its page ended, and with <c>createWritable()</c>, which keeps no
         /// unfinished bytes, the file itself (the browser copies it first).
         /// </param>
-        /// <exception cref="IOException">Another writer, in this page or another one, is writing the file.</exception>
+        /// <exception cref="IOException">
+        /// In a worker: another writer, in this page or another one, is writing the file. With <c>createWritable()</c> the browser allows two at the same time, and the one that closes last wins.
+        /// </exception>
         public static async Task<OPFSFileWriter> Create(FileSystemDirectoryHandle directory, string name, bool goOn = false)
         {
             ArgumentNullException.ThrowIfNull(directory);
@@ -121,48 +128,69 @@ namespace SpawnDev.SpawnJS.Toolbox
             catch { own.Dispose(); throw; }
         }
 
-        /// <summary>Writes <paramref name="data"/> at <paramref name="position"/>. Calls may overlap. The array stays the caller's and is not changed; a view is written as the bytes it covers.</summary>
-        public async Task Write(Uint8Array data, long position)
+        /// <summary>
+        /// Writes <paramref name="data"/> at <paramref name="position"/>. Calls may overlap. The array stays the caller's and is not changed; a view is written as the bytes it covers.<br/>
+        /// When a write fails, a full disk for example, the file cannot be closed any more.
+        /// </summary>
+        public Task Write(Uint8Array data, long position)
         {
             ArgumentNullException.ThrowIfNull(data);
-            ArgumentOutOfRangeException.ThrowIfNegative(position);
-            ObjectDisposedException.ThrowIf(_ended, this);
-            long length = data.Length;
-            if (length == 0) return;
-            if (_worker == null) await _stream!.Write(new FileSystemWriteOptions { Type = "write", Data = data, Position = position });
-            else
-            {
-                using var copy = data.Slice();              // sending a view would copy the whole buffer under it
-                using var buffer = copy.Buffer;
-                await AskAndTransfer("write", new object[] { buffer }, position, copy);
-            }
-            Length = Math.Max(Length, position + length);
+            return Write(data, position, false);
         }
 
         /// <summary>Writes bytes of .NET's memory at <paramref name="position"/>.</summary>
         public async Task Write(ReadOnlyMemory<byte> data, long position)
         {
             using var bytes = new Uint8Array(data.ToArray());
-            await Write(bytes, position);
+            await Write(bytes, position, true);
+        }
+
+        // own: the array is this writer's, so it can be handed to the worker as it is
+        private async Task Write(Uint8Array data, long position, bool own)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(position);
+            ObjectDisposedException.ThrowIf(_ended, this);
+            long length = data.Length;
+            if (length == 0) return;
+            try
+            {
+                if (_worker == null) await _stream!.Write(new FileSystemWriteOptions { Type = "write", Data = data, Position = position });
+                else
+                {
+                    using var copy = own ? null : data.Slice();              // sending a view would copy the whole buffer under it
+                    using var buffer = (copy ?? data).Buffer;
+                    await AskAndTransfer("write", new object[] { buffer }, position, copy ?? data);
+                }
+            }
+            catch (Exception e) { _failed ??= e; throw; }
+            Length = Math.Max(Length, position + length);
         }
 
         /// <summary>Ends the file: from now on its name has these bytes. Writes that still run have to be awaited before.</summary>
-        /// <exception cref="IOException">The bytes could not be committed. The name has what it had before.</exception>
+        /// <exception cref="IOException">A write has failed, or the bytes could not be committed. The name has what it had before, and nothing of the new file stays.</exception>
         public async Task CloseAsync()
         {
             ObjectDisposedException.ThrowIf(_ended, this);
+            if (_failed != null)
+            {
+                await AbortAsync();
+                throw new IOException($"{_name} was given up, because a write had failed: {_failed.Message}", _failed);
+            }
             _ended = true;
             try
             {
                 if (_worker == null) { await _stream!.Close(); return; }
-                await Ask("close");
-                using var written = await _directory.GetFileHandle(_name + Ending);
-                for (int tries = 0; ; tries++)
+                try
                 {
-                    // both arguments: Safari has no other form. A file of that name is replaced. A lock can stay for a moment after its handle is closed
-                    try { await written.Move(_directory, _name); break; }
-                    catch (JSException e) when (e.Name == "NoModificationAllowedError" && tries < 20) { await Task.Delay(50); }
-                    catch (JSException e) { throw new IOException($"{_name} was written, but could not get its name: {e.Message}", e); }
+                    await Ask("close");
+                    using var written = await _directory.GetFileHandle(_name + Ending);
+                    // both arguments: Safari has no other form. A file of that name is replaced
+                    await Unlocked(() => written.Move(_directory, _name));
+                }
+                catch (Exception e)
+                {
+                    await RemoveUnfinished();
+                    throw e is IOException ? e : new IOException($"{_name} was written, but could not get its name: {e.Message}", e);
                 }
             }
             finally { _stream?.Dispose(); _directory.Dispose(); }
@@ -173,9 +201,28 @@ namespace SpawnDev.SpawnJS.Toolbox
         {
             if (_ended) return;
             _ended = true;
-            try { if (_worker == null) await _stream!.Abort(); else await Ask("abort"); }
+            try
+            {
+                if (_worker == null) await _stream!.Abort();
+                else try { await Ask("abort"); } catch { await RemoveUnfinished(); }
+            }
             catch { /* it is given up */ }
             finally { _stream?.Dispose(); _directory.Dispose(); }
+        }
+
+        // A lock can stay for a moment after its handle is closed, or its worker has ended
+        private static async Task Unlocked(Func<Task> run)
+        {
+            for (int tries = 0; ; tries++)
+            {
+                try { await run(); return; }
+                catch (JSException e) when (e.Name == "NoModificationAllowedError" && tries < 20) { await Task.Delay(50); }
+            }
+        }
+        // the worker did not do it. Another writer that has the file by now keeps it: it is locked
+        private async Task RemoveUnfinished()
+        {
+            try { await Unlocked(() => _directory.RemoveEntry(_name + Ending)); } catch { /* not there, or another writer's */ }
         }
 
         /// <summary><see cref="AbortAsync"/>, not waited for, when <see cref="CloseAsync"/> was not called.</summary>
@@ -238,24 +285,20 @@ namespace SpawnDev.SpawnJS.Toolbox
             var worker = s_worker;
             s_worker = null;
             if (worker != null) { worker.OnMessage -= OnMessage; worker.OnMessageError -= OnMessageError; worker.OnError -= OnError; worker.Terminate(); worker.Dispose(); }
-            FailAll(() => failed ? new NotSupportedException(why) : new IOException(why));
-        }
-        private static void FailAll(Func<Exception> error)
-        {
-            foreach (var done in new List<TaskCompletionSource<long>>(s_pending.Values)) done.TrySetException(error());
+            foreach (var done in new List<TaskCompletionSource<long>>(s_pending.Values)) done.TrySetException(failed ? new NotSupportedException(why) : new IOException(why));
         }
 
         private static void OnMessage(MessageEvent message)
         {
             using var _ = message;
-            if (message.JSRef!.Get<bool?>("data.lost") == true) { FailAll(() => new IOException("A message to the writer's worker was lost")); return; }
+            if (message.JSRef!.Get<bool?>("data.lost") == true) { StopWorker("A message to the writer's worker was lost", false); return; }
             if (!s_pending.TryGetValue(message.JSRef!.Get<int>("data.id"), out var done)) return;
             var error = message.JSRef!.Get<string?>("data.error");
             if (error == null) done.TrySetResult(message.JSRef!.Get<long?>("data.size") ?? 0);
             else done.TrySetException(new IOException(error));
         }
-        // nobody knows whose answer it was: better all fail than one waits forever
-        private static void OnMessageError(MessageEvent message) { using var _ = message; FailAll(() => new IOException("An answer of the writer's worker was lost")); }
+        // Nobody knows whose message it was, and after a lost "close" the worker would hold its file until the page ends. So it ends, its locks go with it, and the next writer starts another
+        private static void OnMessageError(MessageEvent message) { using var _ = message; StopWorker("An answer of the writer's worker was lost", false); }
         // the script catches what an operation throws, so this is a worker that did not start
         private static void OnError(Event error) { using var _ = error; StopWorker("The writer's worker could not start", true); }
     }
