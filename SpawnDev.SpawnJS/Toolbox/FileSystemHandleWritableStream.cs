@@ -178,10 +178,11 @@ namespace SpawnDev.SpawnJS.Toolbox
                     _PositionReal = position;
                 }
                 Writer ??= FSStream.GetWriter();
-                // use HeapView to create fast copy of the buffer source region to a new Uint8Array
+                // a view of the source region in .NET's memory, and a copy of it: Safari writes the whole buffer under a view, which is all memory of the program here
                 using var heapView = HeapView.Create<byte, Uint8Array>(buffer);
                 using var uint8Array = heapView.View;
-                await Writer.Write(uint8Array);
+                using var own = FileSystemWritableFileStream.OwnBytes(uint8Array);
+                if (own != null) await Writer.Write(own); else await Writer.Write(uint8Array);
                 _Position += buffer.Length;
                 _PositionReal = _Position;
                 if (_Position > _Length)
@@ -216,7 +217,8 @@ namespace SpawnDev.SpawnJS.Toolbox
                     _PositionReal = position;
                 }
                 Writer ??= FSStream.GetWriter();
-                await Writer.Write(buffer);
+                using var own = FileSystemWritableFileStream.OwnBytes(buffer);      // Safari writes the whole buffer under a view
+                if (own != null) await Writer.Write(own); else await Writer.Write(buffer);
                 _Position += buffer.Length;
                 _PositionReal = _Position;
                 if (_Position > _Length)

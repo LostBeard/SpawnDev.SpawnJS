@@ -49,6 +49,67 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
         /// <param name="testAsync">The suite's TestAsync(name, body) helper.</param>
         public static async Task Run(Func<string, Func<Task>, Task> testAsync)
         {
+            // Safari 27 writes the whole buffer under a view (found on BrowserStack, 2026-12-24: every model of more than one part was broken in ILGPU.ML's store). This browser is made to do the same for the test
+            await testAsync("Writing a view of a part of a buffer writes that part only, also where the browser writes the whole buffer", async () =>
+            {
+                const string likeSafari = "(() => { const all = d => ArrayBuffer.isView(d) ? d.buffer : d && d.type === 'write' && ArrayBuffer.isView(d.data) ? { ...d, data: d.data.buffer } : d;"
+                    + " const undo = [FileSystemWritableFileStream, WritableStreamDefaultWriter].map(t => { const p = t.prototype, w = p.write; p.write = function (d) { return w.call(this, all(d)); }; return () => { p.write = w; }; });"
+                    + " self.__asBefore = () => { undo.forEach(u => u()); delete self.__asBefore; }; })()";
+                var all = new byte[1000]; for (int i = 0; i < all.Length; i++) all[i] = (byte)(i % 251);
+                using var root = await RootAsync();
+                foreach (bool safari in new[] { false, true })
+                {
+                    if (safari) JS.CallVoid("eval", likeSafari);
+                    try
+                    {
+                        using var whole = new Uint8Array(all);
+                        using var part = whole.SubArray(100, 300);
+                        using var none = whole.SubArray(100, 100);
+                        using var buffer = whole.Buffer;
+                        using var view = new DataView(buffer, 100, 200);
+                        async Task Check(string what, byte[] want, Func<FileSystemFileHandle, Task> write)
+                        {
+                            var name = NewName("part");
+                            using var file = await root.GetFileHandle(name, true);
+                            try
+                            {
+                                await write(file);
+                                using var stored = await file.GetFile();
+                                using var bytes = await stored.ArrayBuffer();
+                                var got = bytes.ReadBytes();
+                                if (!got.AsSpan().SequenceEqual(want)) throw new Exception($"{what}{(safari ? ", as in Safari" : "")}: {got.Length} bytes in the file, {want.Length} expected");
+                            }
+                            finally { await root.RemoveEntry(name); }
+                        }
+                        Func<FileSystemFileHandle, Task> Stream(Func<FileSystemWritableFileStream, Task> write) => async file => { using var w = await file.CreateWritable(); await write(w); await w.Close(); };
+                        var want = all[100..300];
+                        await Check("a whole array", all, Stream(w => w.Write(whole)));
+                        await Check("a part", want, Stream(w => w.Write(part)));
+                        await Check("a DataView of a part", want, Stream(w => w.Write(view)));
+                        await Check("a part of no bytes", System.Array.Empty<byte>(), Stream(w => w.Write(none)));
+                        await Check("options with a part", want, Stream(w => w.Write(new FileSystemWriteOptions { Type = "write", Data = part, Position = 0 })));
+                        await Check("two parts one after another", all[100..600], Stream(async w => { await w.Write(part); using var next = whole.SubArray(300, 600); await w.Write(next); }));
+                        await Check("FileSystemHandleWritableStream", all[100..600], async file =>
+                        {
+                            using var w = await SpawnDev.SpawnJS.Toolbox.FileSystemHandleWritableStream.Create(file, false, true);
+                            await w.WriteAsync(part);
+                            using var next = whole.SubArray(300, 600);
+                            await w.WriteAsync(next);
+                            await w.CloseAsync();
+                        });
+                        await Check("FileSystemHandleWritableStream, .NET bytes", all[100..600], async file =>
+                        {
+                            using var w = await SpawnDev.SpawnJS.Toolbox.FileSystemHandleWritableStream.Create(file, false, true);
+                            await w.WriteAsync(all, 100, 200);
+                            await w.WriteAsync(all.AsMemory(300, 300));
+                            await w.CloseAsync();
+                        });
+                        await Check("a byte[]", want, Stream(w => w.Write(want)));
+                    }
+                    finally { if (safari) JS.CallVoid("__asBefore"); }
+                }
+            });
+
             await testAsync("IsSameEntry matches two handles to one file", async () =>
             {
                 var name = NewName("same");
