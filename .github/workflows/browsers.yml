@@ -6,7 +6,7 @@ on:
         description: run tests whose name contains this (empty for all)
         default: ''
   push:
-    branches: [lore/safari-tests]
+    branches: ['lore/**']
 permissions:
   contents: read
 jobs:
@@ -40,3 +40,12 @@ jobs:
       - uses: actions/download-artifact@v5
         with: { name: demo, path: wwwroot }
       - run: BROWSER=firefox node Tools/browser_tests.mjs wwwroot "${{ inputs.filter || 'OPFS' }}"
+  chrome:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 10.0.x }
+      - run: dotnet workload install wasm-tools
+      - run: dotnet run --project SpawnJS.TestRunner -- "${{ inputs.filter || 'OPFS' }}" --persistent

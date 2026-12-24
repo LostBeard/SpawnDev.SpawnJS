@@ -10,33 +10,49 @@ namespace SpawnDev.SpawnJS.Toolbox
     /// <remarks>
     /// WORKAROUND: in Safari <c>createWritable()</c> leaves its temporary file on the disk after every successful <c>close()</c>, also when the file is removed later: https://bugs.webkit.org/show_bug.cgi?id=337393. Everything
     /// that is stored that way takes its space twice, where neither the page nor the user finds it. A sync access handle writes in place and leaves nothing.<br/>
-    /// Writing in place means that a page that ends in the middle leaves a part of the file. So the worker writes under the name with <see cref="Ending"/> added, and the file is renamed at the end. What a page has left there is
-    /// overwritten or continued by the next writer of the same name (<see cref="Create"/>); who never writes that name again has to remove it.
+    /// Writing in place means that a page that ends in the middle leaves a part of the file. So the worker writes under a name of its own, <c>name.number.writing</c> (<see cref="Ending"/>), and the file is renamed at the end. What a page
+    /// has left that way is removed or continued by the next writer of the same name (<see cref="Create"/>); who never writes that name again has to remove it.<br/>
+    /// Several writers of one name, in one page or in several, do not touch each other: the one that closes last wins, in both ways. It has to be like that, because Safari does not protect a file that is being written: another page
+    /// can rename it (27, measured), where Chrome refuses.
     /// </remarks>
     public sealed class OPFSFileWriter : IAsyncDisposable, IDisposable
     {
-        /// <summary>What is added to a file's name while it is written in the worker.</summary>
+        /// <summary>How the name ends under which a file is written in the worker: <c>name.number.writing</c>.</summary>
         public const string Ending = ".writing";
 
-        // The page's messages: [ 'open', writer, id, path of the directory, name, go on ], [ 'write', writer, id, position, bytes ], [ 'close', writer, id ], [ 'abort', writer, id ].
-        // Answers { id, size, error }; one for each message, in any order. { lost: true }: a message came that could not be read.
+        // The page's messages: [ 'open', writer, id, path of the directory, name, go on, number ], [ 'write', writer, id, position, bytes ], [ 'close', writer, id ], [ 'abort', writer, id ].
+        // Answers { id, size, name, error }; one for each message, in any order. name: under which it is written. { lost: true }: a message came that could not be read.
         // Files are opened by path, because Safari does not send handles to a worker.
         internal const string WorkerScript = """
             const files = new Map();
-            const openFile = async (path, name, goOn) => {
-                let dir = await navigator.storage.getDirectory();
+            const openFile = async (path, name, goOn, id) => {
+                let dir = await navigator.storage.getDirectory(), found = null;
                 for (const part of path) dir = await dir.getDirectoryHandle(part);
-                const handle = await (await dir.getFileHandle(name, { create: true })).createSyncAccessHandle();
-                try { if (!goOn) await handle.truncate(0); return { dir, name, handle, size: await handle.getSize() }; }
-                catch (e) { handle.close(); throw e; }
+                // what pages that have ended left of this file. Another writer's cannot be opened: it is locked
+                const left = [];
+                for await (const [key, file] of dir.entries()) if (key.startsWith(name + '.') && key.endsWith('.writing') && file.kind === 'file') left.push([key, file]);
+                for (const [key, file] of left) {
+                    let handle;
+                    try { handle = await file.createSyncAccessHandle(); } catch { continue; }
+                    if (goOn && !found) { found = { dir, name: key, handle }; continue; }
+                    await handle.close();
+                    try { await dir.removeEntry(key); } catch { /* the next one tries again */ }
+                }
+                if (!found) {
+                    const own = `${name}.${id}.writing`;
+                    found = { dir, name: own, handle: await (await dir.getFileHandle(own, { create: true })).createSyncAccessHandle() };
+                }
+                found.size = await found.handle.getSize();
+                return found;
             };
-            self.onmessage = async ({ data: [op, key, id, a, b, c] }) => {
+            self.onmessage = async ({ data: [op, key, id, a, b, c, d] }) => {
                 try {
                     if (op === 'open') {
-                        const opening = openFile(a, b, c);
+                        const opening = openFile(a, b, c, d);
                         files.set(key, opening);
                         opening.catch(() => files.delete(key));
-                        postMessage({ id, size: (await opening).size });
+                        const { size, name } = await opening;
+                        postMessage({ id, size, name });
                         return;
                     }
                     const opening = files.get(key);
@@ -61,7 +77,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         private static Worker? s_worker;
         private static bool s_workerFailed;
         private static int s_ids;
-        private static readonly Dictionary<int, TaskCompletionSource<long>> s_pending = new();
+        private static readonly Dictionary<int, TaskCompletionSource<(long Size, string? Name)>> s_pending = new();
 
         private readonly FileSystemDirectoryHandle _directory;      // a reference of its own
         private readonly string _name;
@@ -69,6 +85,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         private readonly Worker? _worker;                           // null: createWritable
         private FileSystemWritableFileStream? _stream;
         private bool _ended;
+        private string? _writing;                                   // the name it is written under, in the worker
         private Exception? _failed;                                 // the first write that failed: the file has a hole then, and must not get its name
 
         /// <summary>
@@ -95,9 +112,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// False: from nothing. True: with the bytes there are, of which <see cref="Length"/> says how many; that is what an earlier writer in a worker left when its page ended, and with <c>createWritable()</c>, which keeps no
         /// unfinished bytes, the file itself (the browser copies it first).
         /// </param>
-        /// <exception cref="IOException">
-        /// In a worker: another writer, in this page or another one, is writing the file. With <c>createWritable()</c> the browser allows two at the same time, and the one that closes last wins.
-        /// </exception>
+        /// <remarks>Several writers of the same name, in this page or in others, do not disturb each other. The one that closes last wins.</remarks>
         public static async Task<OPFSFileWriter> Create(FileSystemDirectoryHandle directory, string name, bool goOn = false)
         {
             ArgumentNullException.ThrowIfNull(directory);
@@ -114,7 +129,7 @@ namespace SpawnDev.SpawnJS.Toolbox
                         var writer = new OPFSFileWriter(own, name, worker);
                         try
                         {
-                            writer.Length = await writer.Ask("open", path!.ToArray(), name + Ending, goOn);
+                            (writer.Length, writer._writing) = await writer.Ask("open", path!.ToArray(), name, goOn, Guid.NewGuid().ToString("N"));
                             return writer;
                         }
                         catch (NotSupportedException) when (s_workerFailed) { }     // it did not start (a content security policy without blob: workers)
@@ -188,7 +203,9 @@ namespace SpawnDev.SpawnJS.Toolbox
                 try
                 {
                     await Ask("close");
-                    using var written = await _directory.GetFileHandle(_name + Ending);
+                    using var written = await _directory.GetFileHandle(_writing!);
+                    // in Safari another page can take the file away and put another one there while this one writes
+                    using (var file = await written.GetFile()) if (file.Size != Length) throw new IOException($"{_name} has {file.Size} bytes after {Length} were written: something else has changed it");
                     // both arguments: Safari has no other form. A file of that name is replaced
                     await Unlocked(() => written.Move(_directory, _name));
                 }
@@ -221,13 +238,13 @@ namespace SpawnDev.SpawnJS.Toolbox
             for (int tries = 0; ; tries++)
             {
                 try { await run(); return; }
-                catch (JSException e) when (e.Name == "NoModificationAllowedError" && tries < 20) { await Task.Delay(50); }
+                catch (JSException e) when (e.Name is "NoModificationAllowedError" or "InvalidStateError" /* Safari */ && tries < 20) { await Task.Delay(50); }
             }
         }
-        // the worker did not do it. Another writer that has the file by now keeps it: it is locked
+        // the worker did not do it
         private async Task RemoveUnfinished()
         {
-            try { await Unlocked(() => _directory.RemoveEntry(_name + Ending)); } catch { /* not there, or another writer's */ }
+            if (_writing != null) try { await Unlocked(() => _directory.RemoveEntry(_writing)); } catch { /* not there any more */ }
         }
 
         /// <summary><see cref="AbortAsync"/>, not waited for, when <see cref="CloseAsync"/> was not called.</summary>
@@ -238,12 +255,12 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// <summary>For tests: ends the worker in the middle of whatever it does, as a page that is closed does. Writers that use it fail; the next one starts another.</summary>
         public static void EndWorker() => StopWorker("The writer's worker was ended", false);
 
-        private Task<long> Ask(string op, params object[] rest) => AskAndTransfer(op, null, rest);
-        private async Task<long> AskAndTransfer(string op, object[]? transfer, params object[] rest)
+        private Task<(long Size, string? Name)> Ask(string op, params object[] rest) => AskAndTransfer(op, null, rest);
+        private async Task<(long Size, string? Name)> AskAndTransfer(string op, object[]? transfer, params object[] rest)
         {
             if (!ReferenceEquals(_worker, s_worker)) throw new IOException($"{_name}: the worker that wrote it has ended");
             int id = ++s_ids;
-            var done = new TaskCompletionSource<long>();
+            var done = new TaskCompletionSource<(long Size, string? Name)>();
             s_pending[id] = done;
             try
             {
@@ -290,7 +307,7 @@ namespace SpawnDev.SpawnJS.Toolbox
             var worker = s_worker;
             s_worker = null;
             if (worker != null) { worker.OnMessage -= OnMessage; worker.OnMessageError -= OnMessageError; worker.OnError -= OnError; worker.Terminate(); worker.Dispose(); }
-            foreach (var done in new List<TaskCompletionSource<long>>(s_pending.Values)) done.TrySetException(failed ? new NotSupportedException(why) : new IOException(why));
+            foreach (var done in new List<TaskCompletionSource<(long Size, string? Name)>>(s_pending.Values)) done.TrySetException(failed ? new NotSupportedException(why) : new IOException(why));
         }
 
         private static void OnMessage(MessageEvent message)
@@ -299,7 +316,7 @@ namespace SpawnDev.SpawnJS.Toolbox
             if (message.JSRef!.Get<bool?>("data.lost") == true) { StopWorker("A message to the writer's worker was lost", false); return; }
             if (!s_pending.TryGetValue(message.JSRef!.Get<int>("data.id"), out var done)) return;
             var error = message.JSRef!.Get<string?>("data.error");
-            if (error == null) done.TrySetResult(message.JSRef!.Get<long?>("data.size") ?? 0);
+            if (error == null) done.TrySetResult((message.JSRef!.Get<long?>("data.size") ?? 0, message.JSRef!.Get<string?>("data.name")));
             else done.TrySetException(new IOException(error));
         }
         // Nobody knows whose message it was, and after a lost "close" the worker would hold its file until the page ends. So it ends, its locks go with it, and the next writer starts another
