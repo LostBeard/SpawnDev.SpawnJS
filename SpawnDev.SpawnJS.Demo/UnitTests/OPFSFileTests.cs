@@ -226,14 +226,6 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                     await last.Write(System.Array.Empty<byte>());
                     Same(await OPFSFileWriterTests.Read(folder, "k"), System.Array.Empty<byte>(), "nothing");
                     if (await Names(folder) != "k") throw new Exception("left behind: " + await Names(folder));
-                    // a file that is not there any more
-                    await folder.RemoveEntry("k");
-                    foreach (var (what, run) in new (string, Func<Task>)[] { ("Write", () => last.Write(all)), ("Append", () => last.Append(all)) })
-                    {
-                        var error = (JSException)await Throws<JSException>(run, $"{what} to a removed file");
-                        if (error.Name != "NotFoundError") throw new Exception($"{what} to a removed file: {error.Name}: {error.Message}");
-                    }
-                    if (await Names(folder) != "") throw new Exception("there is again: " + await Names(folder));
                 }));
 
                 await testAsync($"FileSystemHandleWritableStream {way}: positions, lengths, going on and giving up", () => InThisWay(async folder =>
@@ -265,6 +257,28 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                     if (await Names(folder) != "s") throw new Exception("left behind: " + await Names(folder));
                 }));
             }
+
+            // With createWritable every browser has its own way: Chrome creates the file again, Firefox says NotFoundError
+            await testAsync("Write and Append with the worker, as in Safari: a file that was removed is not created again", async () =>
+            {
+                OPFSFileWriter.InWorker = true;
+                try
+                {
+                    await InFolder(async folder =>
+                    {
+                        using var file = await folder.GetFileHandle("gone", true);
+                        await file.Write(Bytes(100, 53));
+                        await folder.RemoveEntry("gone");
+                        foreach (var (what, run) in new (string, Func<Task>)[] { ("Write", () => file.Write(Bytes(100, 53))), ("Append", () => file.Append(Bytes(100, 53))) })
+                        {
+                            var error = (JSException)await Throws<JSException>(run, $"{what} to a removed file");
+                            if (error.Name != "NotFoundError") throw new Exception($"{what} to a removed file: {error.Name}: {error.Message}");
+                        }
+                        if (await Names(folder) != "") throw new Exception("there is again: " + await Names(folder));
+                    });
+                }
+                finally { OPFSFileWriter.InWorker = null; }
+            });
 
             await testAsync("Report: many files, one after another, with the worker and with createWritable", async () =>
             {
