@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-        with: { ref: 8127cc57018435535e1fc74434fcbe4c39f5c75b }
+        with: { ref: b3dfe6657a219a7304aa4e315bb6e32eb34ebf92 }
       - uses: actions/setup-dotnet@v5
         with: { dotnet-version: 10.0.x }
       - run: dotnet workload install wasm-tools
@@ -28,11 +28,14 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-        with: { ref: 8127cc57018435535e1fc74434fcbe4c39f5c75b }
+        with: { ref: b3dfe6657a219a7304aa4e315bb6e32eb34ebf92 }
       - uses: actions/download-artifact@v5
         with: { name: demo, path: wwwroot }
       - run: sudo safaridriver --enable
       - run: node Tools/browser_tests.mjs wwwroot
+      - name: The tests with replaced files, ten more times
+        if: always()
+        run: r=0; for i in $(seq 1 10); do node Tools/browser_tests.mjs wwwroot "never gives the bytes" | grep -E "ERROR|Exception|RESULTS" || true; node Tools/browser_tests.mjs wwwroot "by their path" | grep -E "ERROR|Exception|RESULTS" || true; done
   others:
     needs: publish
     strategy: { fail-fast: false, matrix: { browser: [firefox, chrome] } }
@@ -41,7 +44,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-        with: { ref: 8127cc57018435535e1fc74434fcbe4c39f5c75b }
+        with: { ref: b3dfe6657a219a7304aa4e315bb6e32eb34ebf92 }
       - uses: actions/download-artifact@v5
         with: { name: demo, path: wwwroot }
       - run: BROWSER=${{ matrix.browser }} node Tools/browser_tests.mjs wwwroot
