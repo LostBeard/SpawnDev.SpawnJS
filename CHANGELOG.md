@@ -4,6 +4,9 @@ All notable changes to SpawnDev.SpawnJS.
 
 ## Unreleased
 
+- **New: `OPFSFileWriter` writes a file whose name has the bytes only once they are all there,** in pieces, at any position, from JS arrays or .NET's memory: `Create(directory, name, goOn)`, `Write`, `CloseAsync`, `AbortAsync`. In Chrome
+  and Firefox it uses `createWritable()`. In Safari that leaves its temporary file on the disk after every `close()` ([WebKit bug 337393](https://bugs.webkit.org/show_bug.cgi?id=337393)), so there the writer uses a sync access handle in a
+  worker, writes under another name and renames the file at the end. A page that ends in the middle leaves no short file under the name, and the next writer can go on with its bytes.
 - **`OPFSRangeReader` reads through its workers in Safari too.** Safari (27 and 26, macOS and iOS) cannot send a file handle to a worker, so every reader fell back to blob slices there, which is right but slower for many small ranges.
   The reader asks the browser once (`structuredClone` of a handle) and gives the workers each file's path when it refuses. A file that another one of a different size has replaced meanwhile fails instead of giving wrong bytes.
 - New: `FileSystemHandle.Move(directory, name)`, `Move(directory)` and `Move(name)`, for files of the origin private file system. The first form is the one that also works in Safari (measured by Lore).

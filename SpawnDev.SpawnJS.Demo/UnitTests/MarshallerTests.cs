@@ -221,6 +221,7 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
             // it takes TestAsync instead of Test.
             await FileSystemHandleTests.Run(TestAsync);
             await OPFSRangeReaderTests.Run(TestAsync);
+            await OPFSFileWriterTests.Run(TestAsync);
             await ArrayOffsetTests.Run(TestAsync);
             await StreamPipeThroughTests.Run(TestAsync);
             await EventWrapperTests.Run(TestAsync);
