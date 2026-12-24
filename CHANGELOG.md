@@ -2,6 +2,11 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
+## SpawnDev.SpawnJS 3.0.23 - unreleased
+
+- **Fixed: `FileSystemHandle.Move(directory)` failed in Safari** ("Not enough arguments"), which knows only the form with a directory and a name. The entry's name is handed over now. `Move(name)`
+  still needs Chrome or Firefox: use `Move(directory, name)`.
+
 ## SpawnDev.SpawnJS.Blazor 3.0.22 - 2026-12-24
 
 - **Built on SpawnDev.SpawnJS 3.0.22; no change of its own.**
