@@ -515,33 +515,34 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// <summary>
         /// Returns true if this stream has been disposed
         /// </summary>
-        public bool IsDisposed { get; private set; }
-        /// <inheritdoc/>
+        public bool IsDisposed => _closing != null;
+        Task? _closing;
+        bool _closingFailedAndSaidSo;
+        /// <summary>
+        /// Closes the file and waits for it. A file that was written is whole when this returns; if the browser could not finish it, this throws,
+        /// unless a write has failed and said so before.
+        /// </summary>
         public override async ValueTask DisposeAsync()
         {
-            if (IsDisposed) return;
-            IsDisposed = true;
-            if (_stream != null)
-            {
-                try
-                {
-                    await _stream.DisposeAsync();
-                }
-                catch { }
-                _stream = null;
-            }
+            _closing ??= CloseStream();
+            try { await _closing; }
+            catch when (_closingFailedAndSaidSo) { }
+            catch { _closingFailedAndSaidSo = true; throw; }
+            finally { Dispose(); }
         }
+        /// <summary>
+        /// Closes the file. It does not wait: what was written can be read only some time later. Use <see cref="DisposeAsync"/>.
+        /// </summary>
         protected override void Dispose(bool disposing)
         {
-            if (IsDisposed) return;
-            Async.Run(async () =>
-            {
-                try
-                {
-                    await DisposeAsync();
-                }
-                catch { }
-            });
+            _closing ??= CloseStream();
+            base.Dispose(disposing);
+        }
+        private async Task CloseStream()
+        {
+            var stream = _stream;
+            _stream = null;
+            if (stream != null) await stream.DisposeAsync();
         }
         /// <inheritdoc/>
         public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
@@ -627,7 +628,5 @@ namespace SpawnDev.SpawnJS.Toolbox
         }
         /// <inheritdoc/>
         public override void Flush() => _stream?.Flush();
-        /// <inheritdoc/>
-        public override void Close() => _stream?.Close();
     }
 }

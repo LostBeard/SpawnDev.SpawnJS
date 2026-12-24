@@ -182,7 +182,7 @@ namespace SpawnDev.SpawnJS.Toolbox
             => await WriteAsync(new ReadOnlyMemory<byte>(buffer, offset, count), cancellationToken);
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            await Exclusive(async () =>
+            await ExclusiveWrite(async () =>
             {
                 if (InWorker != null)
                 {
@@ -228,7 +228,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// <exception cref="Exception"></exception>
         public async Task WriteAsync(Uint8Array buffer, CancellationToken cancellationToken = default)
         {
-            await Exclusive(async () =>
+            await ExclusiveWrite(async () =>
             {
                 if (InWorker != null)
                 {
@@ -272,56 +272,66 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// <exception cref="NotSupportedException"></exception>
         public override void WriteUint8Array(Uint8Array data)
             => throw new NotSupportedException($"{nameof(FileSystemHandleWritableStream)}.WriteUint8Array not supported (the OPFS/disk write is async). Use WriteUint8ArrayAsync.");
-        bool _committed = false;
+        // The end of the file: the commit, or giving up. Everything that closes this stream waits for this one
+        Task? _closing;
+        bool _closingFailedAndSaidSo, _writeFailed;
+        // A write that fails has told its caller; the error that closing gives then must not take its place
+        private async Task ExclusiveWrite(Func<Task> write, CancellationToken cancellationToken)
+        {
+            try { await Exclusive(write, cancellationToken); }
+            catch (Exception e) when (e is not OperationCanceledException) { _writeFailed = true; throw; }
+        }
         /// <summary>
         /// Flushes and commits the file to disk, AWAITING the underlying OPFS/disk <c>close()</c> Promise -
         /// which is what actually writes the buffered bytes. Prefer this (or <c>await using</c>) over a plain
         /// <c>using</c>: the synchronous <see cref="Dispose(bool)"/> cannot await the async commit, so a plain
         /// <c>using</c> can return before the file is written (browser-timing dependent - a subsequent read can
-        /// see an empty/short file, notably on Firefox). Idempotent.
+        /// see an empty/short file, notably on Firefox). Idempotent: a second call waits for the same commit, also when
+        /// <c>Close()</c> or <c>Dispose()</c> has started it, and an error of the commit is thrown once.
         /// </summary>
         public async Task CloseAsync()
         {
-            if (_committed) return;
-            _committed = true;
-            await Exclusive(async () =>
-            {
-                if (InWorker != null)
-                {
-                    var writer = InWorker;
-                    InWorker = null;
-                    await OPFSWorker.AsJSException(writer.CloseAsync);
-                    return;
-                }
-                if (Writer != null)
-                {
-                    // Writer.Close() flushes queued writes, closes the underlying stream (the commit), and
-                    // releases the lock - all awaited.
-                    await Writer.Close().ConfigureAwait(false);
-                    Writer.Dispose();
-                    Writer = null;
-                }
-                else if (FSStream != null)
-                {
-                    await FSStream.Close().ConfigureAwait(false);
-                }
-                FSStream?.Dispose();
-                FSStream = null;
-            });
+            _closing ??= Commit();
+            try { await _closing; }
+            catch when (_closingFailedAndSaidSo) { }
+            catch { _closingFailedAndSaidSo = true; throw; }
         }
+        private Task Commit() => Exclusive(async () =>
+        {
+            if (InWorker != null)
+            {
+                var writer = InWorker;
+                InWorker = null;
+                await OPFSWorker.AsJSException(writer.CloseAsync);
+                return;
+            }
+            if (Writer != null)
+            {
+                // Writer.Close() flushes queued writes, closes the underlying stream (the commit), and
+                // releases the lock - all awaited.
+                await Writer.Close().ConfigureAwait(false);
+                Writer.Dispose();
+                Writer = null;
+            }
+            else if (FSStream != null)
+            {
+                await FSStream.Close().ConfigureAwait(false);
+            }
+            FSStream?.Dispose();
+            FSStream = null;
+        });
         /// <summary>
         /// Aborts the write WITHOUT committing: releases the underlying OPFS swap file and discards any buffered
         /// bytes. Call this instead of <see cref="CloseAsync"/> when the write FAILED (e.g. a
         /// <c>QuotaExceededError</c> mid-copy). Committing on failure would persist a partial/garbage file, and -
         /// worse - a stream left neither closed nor aborted leaks the temporary swap file <c>createWritable()</c>
         /// allocated until JS garbage collection; under a retry loop that compounds into a runaway that exhausts
-        /// origin storage. Idempotent, and marks the stream committed so no later close/abort runs.
+        /// origin storage. Idempotent, and no later close/abort runs. Does nothing when the stream is closed already.
         /// </summary>
         public async Task AbortAsync()
         {
-            if (_committed) return;
-            _committed = true;
-            await Exclusive(async () =>
+            if (_closing != null) return;
+            await (_closing = Exclusive(async () =>
             {
                 if (InWorker != null)
                 {
@@ -344,7 +354,7 @@ namespace SpawnDev.SpawnJS.Toolbox
                     FSStream.Dispose();
                     FSStream = null;
                 }
-            });
+            }));
         }
         /// <summary>
         /// Commits the file (awaiting the OPFS <c>close()</c>) and then releases resources. Use
@@ -353,8 +363,9 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// </summary>
         public override async ValueTask DisposeAsync()
         {
-            await CloseAsync().ConfigureAwait(false);
-            Dispose();
+            try { await CloseAsync().ConfigureAwait(false); }
+            catch when (_writeFailed) { }
+            finally { Dispose(); }
         }
         ///<inheritdoc/>
         /// <remarks>
@@ -365,27 +376,8 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// </remarks>
         protected override void Dispose(bool disposing)
         {
-            if (_committed)
-            {
-                base.Dispose(disposing);
-                return;
-            }
-            if (Writer != null)
-            {
-                Writer.ReleaseLock();
-                Writer.Dispose();
-                Writer = null!;
-            }
-            _ = CommitUnwatched(InWorker);
-            InWorker = null;
-            FSStream?.Close();   // fire-and-forget: commit NOT awaited - see the remarks / use DisposeAsync
-            FSStream?.Dispose();
-            FSStream = null!;
+            _closing ??= Commit();   // after the writes that are under way, and NOT awaited: see the remarks / use DisposeAsync
             base.Dispose(disposing);
-        }
-        private static async Task CommitUnwatched(OPFSFileWriter? writer)
-        {
-            if (writer != null) try { await writer.CloseAsync(); } catch { /* nobody waits for it */ }
         }
         /// <summary>
         /// Not Implemented
@@ -407,10 +399,6 @@ namespace SpawnDev.SpawnJS.Toolbox
         public override int Read(byte[] buffer, int offset, int count)
         {
             throw new NotImplementedException("Only async access is supported");
-        }
-        public override void Close()
-        {
-            // does nothing
         }
         #region Async-Call-Queueing
         private SemaphoreSlim _handleLimiter = new SemaphoreSlim(1);
