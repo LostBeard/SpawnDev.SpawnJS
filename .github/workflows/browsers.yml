@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-        with: { ref: df98f27fea229a077523a50f022d522db6d7ad6f }
+        with: { ref: 8127cc57018435535e1fc74434fcbe4c39f5c75b }
       - uses: actions/setup-dotnet@v5
         with: { dotnet-version: 10.0.x }
       - run: dotnet workload install wasm-tools
@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-        with: { ref: df98f27fea229a077523a50f022d522db6d7ad6f }
+        with: { ref: 8127cc57018435535e1fc74434fcbe4c39f5c75b }
       - uses: actions/download-artifact@v5
         with: { name: demo, path: wwwroot }
       - run: sudo safaridriver --enable
@@ -41,7 +41,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-        with: { ref: df98f27fea229a077523a50f022d522db6d7ad6f }
+        with: { ref: 8127cc57018435535e1fc74434fcbe4c39f5c75b }
       - uses: actions/download-artifact@v5
         with: { name: demo, path: wwwroot }
       - run: BROWSER=${{ matrix.browser }} node Tools/browser_tests.mjs wwwroot
