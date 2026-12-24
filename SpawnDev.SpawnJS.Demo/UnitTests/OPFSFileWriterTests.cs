@@ -23,6 +23,7 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
             using var above = await root.GetDirectoryHandle(outer, true);
             using var folder = await above.GetDirectoryHandle("in it", true);
             try { await body(folder); }
+            catch { OPFSFileWriter.EndWorker(); throw; }        // a writer that is still open would keep the folder, and that error would hide this one
             finally
             {
                 for (int tries = 0; ; tries++)
