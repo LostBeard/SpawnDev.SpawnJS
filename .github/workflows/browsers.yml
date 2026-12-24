@@ -1,4 +1,4 @@
-name: Tests in Safari
+name: Tests in Safari and Firefox
 on:
   workflow_dispatch:
     inputs:
@@ -30,4 +30,13 @@ jobs:
       - uses: actions/download-artifact@v5
         with: { name: demo, path: wwwroot }
       - run: sudo safaridriver --enable
-      - run: node Tools/safari_tests.mjs wwwroot "${{ inputs.filter || 'OPFS' }}"
+      - run: node Tools/browser_tests.mjs wwwroot "${{ inputs.filter || 'OPFS' }}"
+  firefox:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { name: demo, path: wwwroot }
+      - run: BROWSER=firefox node Tools/browser_tests.mjs wwwroot "${{ inputs.filter || 'OPFS' }}"

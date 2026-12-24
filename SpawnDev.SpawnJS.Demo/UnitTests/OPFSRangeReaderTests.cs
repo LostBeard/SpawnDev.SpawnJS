@@ -363,6 +363,32 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                 });
             });
 
+            // A worker opens a file at the first read in it, not when the reader is made. What was put in its place meanwhile must not be read, whatever its size (Data, 2026-12-24)
+            await testAsync("OPFSRangeReader never gives the bytes of a file that was put in the place of its own", async () =>
+            {
+                foreach (bool readOnly in new[] { true, false })
+                    foreach (bool shared in new[] { false, true })
+                        foreach (int more in new[] { 0, 500, -500 })      // as long, longer, shorter
+                        {
+                            OPFSRangeReader.ReadOnlyHandlesEnabled = readOnly;
+                            try
+                            {
+                                await WithFiles(new[] { 6000, 7000, 8000 }, async (_, files, all) =>
+                                {
+                                    using var reader = await OPFSRangeReader.Open(files);
+                                    await Task.Delay(30);           // the time of change has to be another one
+                                    using (var w = await files[1].CreateWritable()) { await w.Write(new byte[7000 + more]); await w.Close(); }
+                                    await NeverWrong(reader, all, new long[] { 6100, 100, 9000, 20_000 }, 900, shared, $"a file replaced by one {more} bytes longer (read-only handles {readOnly}, shared {shared})");
+                                    // the files that are still the same can be read, by this reader or a new one
+                                    using var fresh = await OPFSRangeReader.Open(new[] { files[0], files[2] });
+                                    var rest = new byte[14_000]; all.AsSpan(0, 6000).CopyTo(rest); all.AsSpan(13_000, 8000).CopyTo(rest.AsSpan(6000));
+                                    await Check(fresh, rest, new long[] { 0, 5950, 13_000 }, null, 72, "the others");
+                                });
+                            }
+                            finally { OPFSRangeReader.ReadOnlyHandlesEnabled = true; }
+                        }
+            });
+
             // Safari cannot send a file handle to a worker (DataCloneError in 27 and 26, measured 2026-12-24): every reader fell back to slices there. This browser is made to refuse handles for the test
             await testAsync("OPFSRangeReader opens files by their path where the browser does not send handles to a worker", async () =>
             {

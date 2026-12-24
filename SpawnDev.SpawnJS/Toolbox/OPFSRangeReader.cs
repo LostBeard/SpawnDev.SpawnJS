@@ -75,15 +75,17 @@ namespace SpawnDev.SpawnJS.Toolbox
             };
             let shares = false;     // read-only handles: several workers can have the same file open. Elsewhere a handle locks it for everyone
             const mode = { get mode() { shares = true; return 'read-only'; } };
-            // by path: another file can have taken its place since the reader was made, and would give wrong bytes
-            const openPath = async (r, i, options) => {
-                const path = r.files[i], last = path.length - 1;
+            const byPath = async path => {
                 let at = await navigator.storage.getDirectory();
-                for (let k = 0; k < last; k++) at = await at.getDirectoryHandle(path[k]);
-                const file = await at.getFileHandle(path[last]), handle = await file.createSyncAccessHandle(options);
+                for (const name of path.slice(0, -1)) at = await at.getDirectoryHandle(name);
+                return at.getFileHandle(path[path.length - 1]);
+            };
+            // A handle and a path both stand for a name: another file can have taken its place since the reader was made, and would give wrong bytes. It is locked by now, so what getFile says is what will be read
+            const ours = async (r, i, file, opening) => {
+                const handle = await opening;
                 try {
-                    const now = await file.getFile();       // it is locked by now, so this is what will be read
-                    if (now.size !== r.starts[i + 1] - r.starts[i] || now.lastModified !== r.modified[i]) throw new Error(`file ${i} has changed`);
+                    const now = await (await file).getFile();
+                    if (now.size !== r.starts[i + 1] - r.starts[i] || now.lastModified !== r.modified[i]) throw new Error(`file ${i} has changed since the reader was opened`);
                     return handle;
                 } catch (e) { handle.close(); throw e; }
             };
@@ -91,7 +93,9 @@ namespace SpawnDev.SpawnJS.Toolbox
                 if (!r || r.closed) throw new Error('the reader is closed');
                 if (r.handles[i]) return r.handles[i];
                 const options = r.alone ? undefined : mode;
-                const handle = r.handles[i] = Array.isArray(r.files[i]) ? openPath(r, i, options) : r.files[i].createSyncAccessHandle(options);
+                const file = Array.isArray(r.files[i]) ? byPath(r.files[i]) : r.files[i];
+                // with a handle it is asked for at once: the browser reads the mode during the call, and the reads below look at it
+                const handle = r.handles[i] = ours(r, i, file, Array.isArray(r.files[i]) ? file.then(f => f.createSyncAccessHandle(options)) : file.createSyncAccessHandle(options));
                 handle.catch(() => { r.handles[i] = null; });   // locked now, perhaps not at the next read
                 return handle;
             };
