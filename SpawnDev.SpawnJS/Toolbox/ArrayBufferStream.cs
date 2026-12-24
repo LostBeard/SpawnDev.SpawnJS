@@ -177,11 +177,6 @@ namespace SpawnDev.SpawnJS.Toolbox
             base.Dispose(disposing);
         }
         /// <inheritdoc/>
-        public override void Close()
-        {
-            base.Close();
-        }
-        /// <inheritdoc/>
         public override long Seek(long offset, SeekOrigin origin)
         {
             switch (origin)

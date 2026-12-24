@@ -46,17 +46,12 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// True if this object has been disposed.
         /// </summary>
         public bool IsDisposed { get; private set; }
+        // No override of Close(): Stream's own is what calls this, for Dispose() and DisposeAsync() too
         /// <inheritdoc/>
         protected override void Dispose(bool disposing)
         {
             if (IsDisposed) return;
             IsDisposed = true;
-            Source?.Dispose();
-            Source = null!;
-        }
-        /// <inheritdoc/>
-        public override void Close()
-        {
             Source?.Dispose();
             Source = null!;
         }

@@ -414,7 +414,10 @@ namespace SpawnDev.SpawnJS.WebWorkers.OPFS
         {
             if (IsDisposed) return;
             IsDisposed = true;
-            Close();
+            _syncAccessHandle?.Close();
+            _syncAccessHandle?.Dispose();
+            _syncAccessHandle = null;
+            base.Dispose(disposing);
         }
 
         /// <inheritdoc/>
@@ -533,13 +536,6 @@ namespace SpawnDev.SpawnJS.WebWorkers.OPFS
         public override void Flush()
         {
             _syncAccessHandle?.Flush();
-        }
-        /// <inheritdoc/>
-        public override void Close()
-        {
-            _syncAccessHandle?.Close();
-            _syncAccessHandle?.Dispose();
-            _syncAccessHandle = null;
         }
     }
 }
