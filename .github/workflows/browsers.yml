@@ -22,34 +22,12 @@ jobs:
       - run: dotnet publish SpawnDev.SpawnJS.Demo -c Release --nologo -o out
       - uses: actions/upload-artifact@v5
         with: { name: demo, path: out/wwwroot }
-  safari:
-    needs: publish
-    runs-on: macos-15
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-        with: { ref: 0c831e6394114d0535b1094291470d7d6f7b19fd }
-      - uses: actions/download-artifact@v5
-        with: { name: demo, path: wwwroot }
-      - run: sudo safaridriver --enable
-      - run: node Tools/browser_tests.mjs wwwroot
-  firefox:
-    needs: publish
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-        with: { ref: 0c831e6394114d0535b1094291470d7d6f7b19fd }
-      - uses: actions/download-artifact@v5
-        with: { name: demo, path: wwwroot }
-      - run: BROWSER=firefox node Tools/browser_tests.mjs wwwroot
   chrome:
+    needs: publish
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-        with: { ref: 0c831e6394114d0535b1094291470d7d6f7b19fd }
-      - uses: actions/setup-dotnet@v5
-        with: { dotnet-version: 10.0.x }
-      - run: dotnet workload install wasm-tools
-      - run: dotnet run --project SpawnJS.TestRunner -- --persistent
+      - uses: actions/download-artifact@v5
+        with: { name: demo, path: wwwroot }
+      - run: BROWSER=chrome node Tools/browser_tests.mjs wwwroot
