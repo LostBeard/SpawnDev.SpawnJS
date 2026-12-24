@@ -8,7 +8,9 @@ All notable changes to SpawnDev.SpawnJS.
   Safari 27.2: one more copy for each `close()`). Neither the page nor the user finds these files, and they stay after the file was removed and Safari was ended ([WebKit bug 337393](https://bugs.webkit.org/show_bug.cgi?id=337393), [test page and measurements](https://github.com/LostBeard/safari-opfs-leftover-files)). They write through `OPFSFileWriter`'s worker there now,
   with the same promise as before: the file has its old bytes until the new ones are whole. Chrome and Firefox clean up after themselves and are used as before. Files that were left already stay. While a file is written, and after a page that
   was ended in the middle, a directory in Safari can show `name.<32 hex digits>.writing`: skip names that end with `OPFSFileWriter.Ending`; the next writer of the name removes it, or `OPFSFileWriter.RemoveUnfinished(directory)`.
-  `FileSystemFileHandle.CreateWritable()` is the browser's own function and leaves its files as before. MEASURE
+  `FileSystemFileHandle.CreateWritable()` is the browser's own function and leaves its files as before.
+  What it costs: a small file takes longer in Safari, a big one does not. On GitHub's Intel Mac a file of 16 KB takes 13 ms instead of 2, one of 3.5 MB 26 instead of 11, and 128 MB in pieces of 1 MB 0.36 to 0.5 s
+  instead of 0.87 to 1.2; on its Apple silicon Mac 7 to 11 ms instead of 1, 14 instead of 3.5, and 0.16 s instead of 0.15.
 - **New: `OPFSFile`, a file that is read and written in place,** at any position, in every browser: `Open(directory, name, length)`, `Write`, `Read`, `SetLength`, `Flush`, `CloseAsync`. It uses a sync
   access handle in a small worker and never `createWritable()`, which copies the whole file for each change. What is asked is done in that order: `Flush` covers every write called before it, and fails if one of them has failed. A file that another
   page has open gives a `JSException` with the name "NoModificationAllowedError" in every browser. (Asked for by Seven, for WebTorrent)
