@@ -131,12 +131,15 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                             await w.Write(all.AsMemory(0, 40_000), 0);
                             OPFSFileWriter.EndWorker();
                             // the page is gone: nobody gives the writer up
-                            if (await Names(folder) != "c" + OPFSFileWriter.Ending) throw new Exception("there is: " + await Names(folder));
-                            OPFSFileWriter? next = null;
-                            for (int tries = 0; next == null; tries++)      // the lock of the ended worker goes a moment later
+                            var left = await Names(folder);
+                            if (!left.StartsWith("c.") || !left.EndsWith(OPFSFileWriter.Ending) || left.Contains(',')) throw new Exception("there is: " + left);
+                            // the lock of the ended worker goes a moment later; until then the file is another writer's
+                            OPFSFileWriter next;
+                            for (int tries = 0; ; tries++)
                             {
-                                try { next = await OPFSFileWriter.Create(folder, "c", goOn); }
-                                catch (IOException) when (tries < 40) { await Task.Delay(50); }
+                                next = await OPFSFileWriter.Create(folder, "c", goOn);
+                                if (tries >= 40 || (goOn ? next.Length > 0 : !(await Names(folder)).Contains(','))) break;
+                                await next.AbortAsync(); await Task.Delay(50);
                             }
                             if (next.Length != (goOn ? 40_000 : 0)) throw new Exception($"going on {goOn}: {next.Length} bytes");
                             await next.Write(all.AsMemory((int)next.Length), next.Length);
@@ -150,7 +153,7 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                 finally { OPFSFileWriter.InWorker = null; }
             });
 
-            await testAsync("OPFSFileWriter: one writer for a file at a time, and nothing waits forever for a worker", async () =>
+            await testAsync("OPFSFileWriter: writers of one name do not disturb each other, and nothing waits forever for a worker", async () =>
             {
                 OPFSFileWriter.InWorker = true;
                 try
@@ -158,14 +161,58 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                     await InFolder(async folder =>
                     {
                         var all = Bytes(20_000, 9);
-                        await using (var w = await OPFSFileWriter.Create(folder, "d"))
+                        byte[] others = Bytes(33_000, 12);
+                        var one = await OPFSFileWriter.Create(folder, "d");
+                        await one.Write(all.AsMemory(0, 5000), 0);
+                        var two = await OPFSFileWriter.Create(folder, "d");             // as a second tab does: nothing of the first one's is touched
+                        if (two.Length != 0) throw new Exception($"the second writer begins with {two.Length} bytes");
+                        await two.Write(others, 0);
+                        await one.Write(all.AsMemory(5000), 5000);
+                        await one.CloseAsync();
+                        Same(await Read(folder, "d"), all, "the first to close");
+                        await two.CloseAsync();
+                        Same(await Read(folder, "d"), others, "the last to close wins");
+                        // a second one that goes on does not take the first one's bytes either, nor does giving up touch them
+                        one = await OPFSFileWriter.Create(folder, "e");
+                        await one.Write(all, 0);
+                        two = await OPFSFileWriter.Create(folder, "e", goOn: true);
+                        if (two.Length != 0) throw new Exception($"going on took {two.Length} bytes of a writer that is at work");
+                        await two.Write(others, 0);
+                        await two.AbortAsync();
+                        await one.CloseAsync();
+                        Same(await Read(folder, "e"), all, "after the other gave up");
+                        if (await Names(folder) != "d,e") throw new Exception("left behind: " + await Names(folder));
+                        // Safari lets another page take the file away while it is written: that must not end in an empty or a wrong file under the name
+                        one = await OPFSFileWriter.Create(folder, "taken");
+                        await one.Write(all, 0);
+                        OPFSFileWriter.InWorker = false;
+                        try
                         {
-                            await w.Write(all, 0);
-                            await Throws<IOException>(() => OPFSFileWriter.Create(folder, "d"), "a second writer for the same file");
-                            await using (var other = await OPFSFileWriter.Create(folder, "e")) { await other.Write(all, 0); await other.CloseAsync(); }       // another file is free
-                            await w.CloseAsync();
+                            var name = (await Names(folder)).Split(',').Single(n => n.StartsWith("taken."));
+                            bool away = false;
+                            try { using var file = await folder.GetFileHandle(name); await file.Move(folder, "somewhere else"); using var empty = await folder.GetFileHandle(name, true); away = true; } catch (JSException) { /* protected here */ }
+                            if (away) { await Throws<IOException>(() => one.CloseAsync(), "closing a file that was taken away"); await folder.RemoveEntry("somewhere else"); if (await Read(folder, "taken") != null) throw new Exception("the name has something"); }
+                            else { await one.CloseAsync(); Same(await Read(folder, "taken"), all, "a protected file"); await folder.RemoveEntry("taken"); }
+                            Console.WriteLine($"[report] OPFSFileWriter: this browser lets others take away a file that is being written: {away}");
                         }
-                        Same(await Read(folder, "d"), all, "the first writer's file");
+                        finally { OPFSFileWriter.InWorker = true; }
+                        // many at once: each opens, writes and closes while the others do
+                        await Task.WhenAll(Enumerable.Range(0, 12).Select(async i =>
+                        {
+                            var mine = Bytes(3000 + i, 20 + i);
+                            await using var w = await OPFSFileWriter.Create(folder, i % 2 == 0 ? "many" : "many.more");
+                            await w.Write(mine.AsMemory(0, 1000), 0);
+                            await Task.Yield();
+                            await w.Write(mine.AsMemory(1000), 1000);
+                            await w.CloseAsync();
+                        }));
+                        foreach (var name in new[] { "many", "many.more" })
+                        {
+                            var got = await Read(folder, name);
+                            if (got == null || got.Length < 3000 || !got.AsSpan().SequenceEqual(Bytes(got.Length, 20 + got.Length - 3000))) throw new Exception($"{name} is not what one of its writers wrote: {got?.Length} bytes");
+                            await folder.RemoveEntry(name);
+                        }
+                        if (await Names(folder) != "d,e") throw new Exception("left behind after many: " + await Names(folder));
                         // the worker ends while a write is on its way
                         var late = await OPFSFileWriter.Create(folder, "f");
                         var write = late.Write(all, 0);
@@ -219,6 +266,45 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                     }
                     finally { JS.CallVoid("__wholeAgain"); OPFSFileWriter.EndWorker(); OPFSFileWriter.InWorker = null; }
                 });
+
+            await testAsync("OPFSFileWriter goes on with the largest file that is left of its own name, and the sweep leaves living writers alone", async () =>
+            {
+                OPFSFileWriter.InWorker = true;
+                try
+                {
+                    await InFolder(async folder =>
+                    {
+                        // three pages ended: two that wrote "a", one that wrote "a.b". And a file of somebody else that only looks a little like one of ours
+                        byte[] small = Bytes(700, 31), large = Bytes(9000, 32), other = Bytes(20_000, 33);
+                        async Task Leave(string name, byte[] bytes) { var w = await OPFSFileWriter.Create(folder, name); await w.Write(bytes, 0); }
+                        var first = Leave("a", small); var second = Leave("a", large); var third = Leave("a.b", other);      // at the same time, so that none removes another's
+                        await Task.WhenAll(first, second, third);
+                        OPFSFileWriter.EndWorker();
+                        using (var foreign = await folder.GetFileHandle("a.notes.writing", true)) { using var w = await foreign.CreateWritable(); await w.Write(small); await w.Close(); }
+                        await Task.Delay(300);          // the locks of the ended worker
+                        if ((await Names(folder)).Split(',').Length != 4) throw new Exception("there is: " + await Names(folder));
+                        await using (var w = await OPFSFileWriter.Create(folder, "a", goOn: true))
+                        {
+                            if (w.Length != large.Length) throw new Exception($"goes on with {w.Length} bytes; there were {small.Length} and {large.Length}, and {other.Length} of another name");
+                            await w.Write(small, w.Length);
+                            await w.CloseAsync();
+                        }
+                        Same(await Read(folder, "a"), large.Concat(small).ToArray(), "continued");
+                        var names = (await Names(folder)).Split(',');
+                        if (names.Length != 3 || !names.Any(n => n.StartsWith("a.b."))) throw new Exception("another name's file was touched: " + string.Join(",", names));
+
+                        var living = await OPFSFileWriter.Create(folder, "c");
+                        await living.Write(large, 0);
+                        long freed = await OPFSFileWriter.RemoveUnfinished(folder);
+                        if (freed != other.Length) throw new Exception($"the sweep freed {freed} bytes, {other.Length} were left");
+                        await living.Write(small, living.Length);
+                        await living.CloseAsync();
+                        Same(await Read(folder, "c"), large.Concat(small).ToArray(), "a file that was written during the sweep");
+                        if (await Names(folder) != "a,a.notes.writing,c") throw new Exception("after the sweep: " + await Names(folder));
+                    });
+                }
+                finally { OPFSFileWriter.InWorker = null; }
+            });
 
             await testAsync("OPFSFileWriter asks the browser: createWritable where a handle can be cloned, else the worker", async () =>
             {
