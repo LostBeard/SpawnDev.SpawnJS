@@ -9,6 +9,8 @@ All notable changes to SpawnDev.SpawnJS.
   worker, writes under another name and renames the file at the end. A page that ends in the middle leaves no short file under the name, and the next writer can go on with its bytes.
 - **`OPFSRangeReader` reads through its workers in Safari too.** Safari (27 and 26, macOS and iOS) cannot send a file handle to a worker, so every reader fell back to blob slices there, which is right but slower for many small ranges.
   The reader asks the browser once (`structuredClone` of a handle) and gives the workers each file's path when it refuses. A file that another one of a different size has replaced meanwhile fails instead of giving wrong bytes.
+- **Fixed: `OPFSRangeReader` could give wrong bytes in Safari, without an error, when a file was replaced after the reader was opened.** Safari reads an old `File` of a file that has changed; Chrome and Firefox refuse. After a read through blob
+  slices, and when a worker opens a file by its path, the reader compares size and time of change now, and throws.
 - New: `FileSystemHandle.Move(directory, name)`, `Move(directory)` and `Move(name)`, for files of the origin private file system. The first form is the one that also works in Safari (measured by Lore).
 - Documentation: `ReadableStream.PipeTo` into a file does not go through `FileSystemWritableFileStream.Write`, so 3.0.20's fix for Safari does not reach it. A stream whose chunks are parts of a buffer
   still stores whole buffers there; copy such chunks on the way (measured by Lore: twice the bytes in the file). The body of a small `fetch` came as whole buffers and was right.

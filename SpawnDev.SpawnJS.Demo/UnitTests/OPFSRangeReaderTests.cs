@@ -53,7 +53,7 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
             }
         }
 
-        // A file changed under the reader: an error, or the bytes it had when the reader was made. Chrome and Firefox refuse to read an old File; Safari still gives its bytes
+        // A file changed under the reader: an error, or the bytes it had when the reader was made, never others. Chrome and Firefox refuse to read an old File; Safari reads other bytes, so the reader has to look itself
         static async Task NeverWrong(OPFSRangeReader reader, byte[] all, long[] offsets, int count, bool shared, string what)
         {
             Uint8Array got;
@@ -407,6 +407,16 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                             using (var w = await files[2].CreateWritable()) { await w.Write(new byte[123]); await w.Close(); }
                             long at = 0; for (int i = 0; i < 2; i++) at += sizes[i];
                             await NeverWrong(reader, all, new[] { at + 10 }, 72, false, "a read of a file that was replaced");
+                        }
+                        // the same size: nothing but the time tells it
+                        await Task.Delay(30);
+                        using (var reader = await OPFSRangeReader.Open(files.GetRange(3, 2)))
+                        {
+                            long before = 0; for (int i = 0; i < 3; i++) before += sizes[i];
+                            await Task.Delay(30);
+                            using (var w = await files[4].CreateWritable()) { await w.Write(new byte[sizes[4]]); await w.Close(); }
+                            var old = all.AsSpan((int)before, sizes[3] + sizes[4]).ToArray();
+                            await NeverWrong(reader, old, new[] { sizes[3] + 10L }, 72, false, "a read of a file that was replaced by one of the same size");
                         }
                     });
                     // no path: slices
