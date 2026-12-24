@@ -18,7 +18,7 @@ All notable changes to SpawnDev.SpawnJS.
   is not known: in Firefox 159 on macOS 5 of about 250 page loads with this reader's tests hung; a plain page without any of our code lost 2 of 20,000 messages once in Firefox 157 on Windows, and none of
   2.6 million in 159 on macOS. But a language model that reads its weights from storage sends dozens of messages for each word. Never seen in Chrome. The speed is the same.
 - New: `OPFSRangeReader.LoseMessages(messages, answers)`, for tests.
-- **Fixed: in Safari a view of a part of a buffer stored the whole buffer.** Safari's `FileSystemWritableFileStream.write` writes all bytes under a typed array or `DataView`, 1,000 for a view of 200 of them (27 on macOS;
+- **Fixed: in Safari a view of a part of a buffer stored the whole buffer** ([WebKit bug 302733](https://bugs.webkit.org/show_bug.cgi?id=302733), [test page](https://github.com/LostBeard/safari-opfs-view-write)). Safari's `FileSystemWritableFileStream.write` writes all bytes under a typed array or `DataView`, 1,000 for a view of 200 of them (27 on macOS;
   iPadOS and iOS too). `FileSystemWritableFileStream.Write` and `FileSystemHandleWritableStream` hand such a view over as a copy of its own bytes now. The latter wrote .NET
   bytes as a view of the program's memory, so all of that memory went into the file. Whoever calls `GetWriter()` on such a stream has to do that themselves.
   Files that were written wrong stay wrong: delete them, or write them again. (Found by Lore on real Safari; the tests make Chrome write like Safari.)
