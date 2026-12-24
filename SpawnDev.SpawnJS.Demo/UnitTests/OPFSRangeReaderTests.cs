@@ -348,6 +348,68 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                 });
             });
 
+            // Safari cannot send a file handle to a worker (DataCloneError in 27 and 26, measured 2026-12-24): every reader fell back to slices there. This browser is made to refuse handles for the test
+            await testAsync("OPFSRangeReader opens files by their path where the browser does not send handles to a worker", async () =>
+            {
+                const string likeSafari = "(() => { const has = x => x instanceof FileSystemHandle || Array.isArray(x) && x.some(has); const p = Worker.prototype, send = p.postMessage;"
+                    + " p.postMessage = function (m, ...t) { if (has(m)) throw new DOMException('The object can not be cloned.', 'DataCloneError'); return send.call(this, m, ...t); };"
+                    + " const clone = self.structuredClone; self.structuredClone = (x, ...t) => { if (has(x)) throw new DOMException('The object can not be cloned.', 'DataCloneError'); return clone(x, ...t); };"
+                    + " self.__sendAsBefore = () => { p.postMessage = send; self.structuredClone = clone; delete self.__sendAsBefore; }; })()";
+                JS.CallVoid("eval", likeSafari);
+                try
+                {
+                    var sizes = new int[11]; for (int i = 0; i < sizes.Length; i++) sizes[i] = 20_000 + 777 * i;
+                    await WithFiles(sizes, async (_, files, all) =>
+                    {
+                        var rnd = new Random(43);
+                        long[] At(int n, int count) { var o = new long[n]; for (int i = 0; i < n; i++) o[i] = rnd.Next(all.Length - count); return o; }
+                        foreach (bool readOnly in new[] { true, false })
+                        {
+                            OPFSRangeReader.SendHandles = null; OPFSRangeReader.ReadOnlyHandlesEnabled = readOnly;
+                            using (var reader = await OPFSRangeReader.Open(files))
+                            {
+                                // several reads before the first one has opened anything
+                                await Task.WhenAll(Check(reader, all, At(60, 72), null, 72, "the first read"), Check(reader, all, At(20, 9000), null, 9000, "a second one beside it", true), Check(reader, all, At(5, 100), null, 100, "a third"));
+                                if (OPFSRangeReader.SendHandles != false) throw new Exception("the browser refuses handles, and the reader did not notice");
+                                for (int i = 0; i < 5; i++) await Check(reader, all, At(40, 3000), null, 3000, $"read {i}", i % 2 == 0);
+                                OPFSRangeReader.LoseMessages(3, 1);
+                                await Check(reader, all, At(40, 3000), null, 3000, "with lost messages", true);
+                                if (!reader.UsesSyncAccess) throw new Exception($"fell back to slices (read-only handles {readOnly})");
+                            }
+                            for (int tries = 0; ; tries++)      // the locks go after Dispose, also of files that were opened by path
+                            {
+                                try { foreach (var f in files) { using var w = await f.CreateWritable(new FileSystemCreateWritableOptions { KeepExistingData = true }); await w.Abort(); } break; }
+                                catch when (tries < 20) { await Task.Delay(50); }
+                            }
+                        }
+                        // closed before it has opened anything
+                        var early = await OPFSRangeReader.Open(files);
+                        var read = early.ReadRangesAsync(At(4, 72), 72); early.Dispose();
+                        await Throws<ObjectDisposedException>(async () => { using var got = await read; }, "a read of a reader that was disposed while it opened");
+                        // a file of another size has taken a place: no bytes rather than wrong ones
+                        using (var reader = await OPFSRangeReader.Open(files))
+                        {
+                            using (var w = await files[2].CreateWritable()) { await w.Write(new byte[123]); await w.Close(); }
+                            long at = 0; for (int i = 0; i < 2; i++) at += sizes[i];
+                            await Throws<Exception>(async () => { using var got = await reader.ReadRangesAsync(new[] { at + 10 }, 72); }, "a read of a file that was replaced");
+                        }
+                    });
+                    // no path: slices
+                    await WithFiles(new[] { 5000, 7000 }, async (_, files, all) =>
+                    {
+                        JS.CallVoid("eval", "(() => { const p = FileSystemDirectoryHandle.prototype, r = p.resolve; p.resolve = async () => null; self.__resolveAsBefore = () => { p.resolve = r; delete self.__resolveAsBefore; }; })()");
+                        try
+                        {
+                            using var reader = await OPFSRangeReader.Open(files);
+                            await Check(reader, all, new long[] { 0, 4990, 11_000 }, null, 72, "files without a path");
+                            if (reader.UsesSyncAccess) throw new Exception("on sync handles without a path");
+                        }
+                        finally { JS.CallVoid("__resolveAsBefore"); }
+                    });
+                }
+                finally { JS.CallVoid("__sendAsBefore"); OPFSRangeReader.SendHandles = null; OPFSRangeReader.ReadOnlyHandlesEnabled = true; }
+            });
+
             // Firefox loses a message between two workers now and then ("messageerror"); the read waited forever (found with Qwen4's tests in ILGPU.ML, 2026-12-24)
             await testAsync("OPFSRangeReader gives the right bytes when messages between its workers are lost", async () =>
             {

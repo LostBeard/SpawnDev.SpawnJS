@@ -19,8 +19,9 @@ namespace SpawnDev.SpawnJS.Toolbox
     public sealed class OPFSRangeReader : IDisposable
     {
         // Every worker runs this script. The page talks to the first one only:
-        // [ 'open', reader, handles, starts, workers, alone ], [ 'read', reader, id, offsets, counts (one number or an Int32Array), shared ], [ 'close', reader ],
+        // [ 'open', reader, files, starts, workers, alone ], [ 'read', reader, id, offsets, counts (one number or an Int32Array), shared ], [ 'close', reader ],
         // [ 'kid', port ]; answers { id, bytes, error }. starts: the first byte of each file, then the total length.
+        // files: their handles, or their paths, each an array of names from the root of the page's file system, where the browser does not send handles to a worker.
         // The first worker splits a read over the others, through their ports, and puts the bytes in the caller's order. A sync handle reads one
         // range at a time, so the workers are what gives a cold disk several reads to do at once.
         // shared: the result lies over a SharedArrayBuffer and every worker reads straight into its places there; the first one only waits. true: over one of
@@ -73,10 +74,21 @@ namespace SpawnDev.SpawnJS.Toolbox
             };
             let shares = false;     // read-only handles: several workers can have the same file open. Elsewhere a handle locks it for everyone
             const mode = { get mode() { shares = true; return 'read-only'; } };
+            // by path: another file can have taken its place since the reader was made, and one of another size would give wrong bytes
+            const openPath = async (r, i, options) => {
+                const path = r.files[i], last = path.length - 1;
+                let at = await navigator.storage.getDirectory();
+                for (let k = 0; k < last; k++) at = await at.getDirectoryHandle(path[k]);
+                const handle = await (await at.getFileHandle(path[last])).createSyncAccessHandle(options);
+                const size = handle.getSize(), right = r.starts[i + 1] - r.starts[i];
+                if (size !== right) { handle.close(); throw new Error(`file ${i} has ${size} bytes now, not ${right}`); }
+                return handle;
+            };
             const handleOf = (r, i) => {
                 if (!r || r.closed) throw new Error('the reader is closed');
                 if (r.handles[i]) return r.handles[i];
-                const handle = r.handles[i] = r.files[i].createSyncAccessHandle(r.alone ? undefined : mode);
+                const options = r.alone ? undefined : mode;
+                const handle = r.handles[i] = Array.isArray(r.files[i]) ? openPath(r, i, options) : r.files[i].createSyncAccessHandle(options);
                 handle.catch(() => { r.handles[i] = null; });   // locked now, perhaps not at the next read
                 return handle;
             };
@@ -251,6 +263,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         private readonly long[] _starts;
         private readonly int _workers = WorkerCount;
         private bool _openedInWorker, _disposed;
+        private Task? _opening;
 
         /// <summary>The bytes of all files together.</summary>
         public long Length => _starts[^1];
@@ -263,6 +276,11 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// one worker (to compare, or for tests).
         /// </summary>
         public static bool ReadOnlyHandlesEnabled { get; set; } = true;
+        /// <summary>
+        /// Whether the workers get each file's handle (true) or its path, and open it themselves (false). Null until the first reader has asked the browser: Safari does not send handles. Set it for tests or to compare. A file outside
+        /// the page's own file system has no such path and is read through blob slices then.
+        /// </summary>
+        public static bool? SendHandles { get; set; }
         /// <summary>
         /// For tests: the next <paramref name="messages"/> messages of the first worker to the others are lost, and the next <paramref name="answers"/> answers of each of these, as Firefox
         /// loses one now and then. Reads have to give the same bytes all the same.
@@ -425,12 +443,8 @@ namespace SpawnDev.SpawnJS.Toolbox
         private async Task<Uint8Array> ReadInWorkerAsync(long[] offsets, int[]? counts, int each, object shared)
         {
             var worker = GetWorkers(_workers);
-            if (!_openedInWorker)
-            {
-                using var starts = new Float64Array(System.Array.ConvertAll(_starts, o => (double)o));
-                worker.PostMessage(new object[] { "open", _key, _handles.ToArray(), starts, _workers, _alone });
-                _openedInWorker = true;
-            }
+            if (!_openedInWorker) await (_opening ??= OpenInWorkerAsync(worker));     // done at once where handles can be sent
+            ObjectDisposedException.ThrowIf(_disposed, this);
             int id = ++s_ids;
             var done = new TaskCompletionSource<Uint8Array>();
             s_pending[id] = done;
@@ -528,8 +542,36 @@ namespace SpawnDev.SpawnJS.Toolbox
             StopWorkers();
         }
 
+        // WORKAROUND: Safari (27 and 26, macOS and iOS) refuses to clone a file handle, and so to send it to a worker or through a port. structuredClone answers at once, without a worker
+        private static bool CanSend(FileSystemFileHandle handle)
+        {
+            try { using var copy = SpawnJSRuntime.Instance!.Call<FileSystemFileHandle, FileSystemFileHandle>("structuredClone", handle); return true; }
+            catch (JSException) { return false; }
+        }
+
+        private async Task OpenInWorkerAsync(Worker worker)
+        {
+            using var starts = new Float64Array(System.Array.ConvertAll(_starts, o => (double)o));
+            if (SendHandles ??= CanSend(_handles[0]))
+            {
+                worker.PostMessage(new object[] { "open", _key, _handles.ToArray(), starts, _workers, _alone });
+                _openedInWorker = true;
+                return;
+            }
+            using var navigator = SpawnJSRuntime.Instance!.Get<Navigator>("navigator");
+            using var storage = navigator.Storage;
+            using var root = await storage.GetDirectory();
+            var paths = new string[_handles.Count][];
+            for (int i = 0; i < paths.Length; i++)
+                paths[i] = (await root.Resolve(_handles[i]))?.ToArray() ?? throw new NotSupportedException("A file outside the page's own file system has no path to open it by");
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            worker.PostMessage(new object[] { "open", _key, paths, starts, _workers, _alone });
+            _openedInWorker = true;
+        }
+
         private void CloseInWorker()
         {
+            _opening = null;
             if (!_openedInWorker) return;
             _openedInWorker = false;
             if (s_workers.Count > 0) s_workers[0].PostMessage(new object[] { "close", _key });

@@ -4,6 +4,8 @@ All notable changes to SpawnDev.SpawnJS.
 
 ## Unreleased
 
+- **`OPFSRangeReader` reads through its workers in Safari too.** Safari (27 and 26, macOS and iOS) cannot send a file handle to a worker, so every reader fell back to blob slices there, which is right but slower for many small ranges.
+  The reader asks the browser once (`structuredClone` of a handle) and gives the workers each file's path when it refuses. A file that another one of a different size has replaced meanwhile fails instead of giving wrong bytes.
 - New: `FileSystemHandle.Move(directory, name)`, `Move(directory)` and `Move(name)`, for files of the origin private file system. The first form is the one that also works in Safari (measured by Lore).
 - Documentation: `ReadableStream.PipeTo` into a file does not go through `FileSystemWritableFileStream.Write`, so 3.0.20's fix for Safari does not reach it. A stream whose chunks are parts of a buffer
   still stores whole buffers there; copy such chunks on the way (measured by Lore: twice the bytes in the file). The body of a small `fetch` came as whole buffers and was right.
