@@ -7,6 +7,8 @@ All notable changes to SpawnDev.SpawnJS.
 - **New: `OPFSFileWriter` writes a file whose name has the bytes only once they are all there,** in pieces, at any position, from JS arrays or .NET's memory: `Create(directory, name, goOn)`, `Write`, `CloseAsync`, `AbortAsync`. In Chrome
   and Firefox it uses `createWritable()`. In Safari that leaves its temporary file on the disk after every `close()` ([WebKit bug 337393](https://bugs.webkit.org/show_bug.cgi?id=337393)), so there the writer uses a sync access handle in a
   worker, writes under another name and renames the file at the end. A page that ends in the middle leaves no short file under the name, and the next writer can go on with its bytes.
+  Every writer has a file of its own, so two pages that write the same name do not disturb each other, and a Web Lock covers the moments in which such a file has no handle: Safari lets another page rename, and Safari 26 remove, a file
+  that is being written. `OPFSFileWriter.RemoveUnfinished(directory)` removes what ended pages have left.
 - **`OPFSRangeReader` reads through its workers in Safari too.** Safari (27 and 26, macOS and iOS) cannot send a file handle to a worker, so every reader fell back to blob slices there, which is right but slower for many small ranges.
   The reader asks the browser once (`structuredClone` of a handle) and gives the workers each file's path when it refuses. A file that another one of a different size has replaced meanwhile fails instead of giving wrong bytes.
 - **Fixed: `OPFSRangeReader` could give wrong bytes, without an error, when a file was replaced after the reader was opened.** In Safari the blob slices did: it reads an old `File` of a file that has changed, where Chrome and Firefox

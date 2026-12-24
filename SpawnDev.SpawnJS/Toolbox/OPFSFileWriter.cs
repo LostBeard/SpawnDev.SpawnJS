@@ -20,30 +20,53 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// <summary>How the name ends under which a file is written in the worker: <c>name.number.writing</c>.</summary>
         public const string Ending = ".writing";
 
-        // The page's messages: [ 'open', writer, id, path of the directory, name, go on, number ], [ 'write', writer, id, position, bytes ], [ 'close', writer, id ], [ 'abort', writer, id ].
+        // The page's messages: [ 'open', writer, id, path of the directory, name, go on, number ], [ 'write', writer, id, position, bytes ], [ 'close', writer, id, bytes ], [ 'abort', writer, id ],
+        // [ 'sweep', 0, id, path of the directory ].
         // Answers { id, size, name, error }; one for each message, in any order. name: under which it is written. { lost: true }: a message came that could not be read.
         // Files are opened by path, because Safari does not send handles to a worker.
         internal const string WorkerScript = """
             const files = new Map();
-            const openFile = async (path, name, goOn, id) => {
-                let dir = await navigator.storage.getDirectory(), found = null;
-                for (const part of path) dir = await dir.getDirectoryHandle(part);
-                // what pages that have ended left of this file. Another writer's cannot be opened: it is locked
+            // A sync handle locks its file, but there are moments when a writer has none: before it has opened its file, and between closing and renaming it. This lock covers them, in all pages of the site: while it is held, a file that
+            // can be opened belongs to nobody any more. The browser gives it back when a page or its worker ends
+            const alone = (path, name, run) => navigator.locks.request('OPFSFileWriter ' + JSON.stringify([path, name]), run);
+            const folder = async path => { let dir = await navigator.storage.getDirectory(); for (const part of path) dir = await dir.getDirectoryHandle(part); return dir; };
+            const unfinished = /^([^]*)\.[0-9a-f]{32}\.writing$/;       // name.number.writing, and nothing else: "a" must not take the files of "a.b"
+            // opens what others have left of a name; a file that is being written is locked and is not among them
+            const openLeft = async (dir, name) => {
                 const left = [];
-                for await (const [key, file] of dir.entries()) if (key.startsWith(name + '.') && key.endsWith('.writing') && file.kind === 'file') left.push([key, file]);
-                for (const [key, file] of left) {
-                    let handle;
-                    try { handle = await file.createSyncAccessHandle(); } catch { continue; }
-                    if (goOn && !found) { found = { dir, name: key, handle }; continue; }
-                    await handle.close();
-                    try { await dir.removeEntry(key); } catch { /* the next one tries again */ }
+                for await (const [key, file] of dir.entries()) if (file.kind === 'file' && unfinished.exec(key)?.[1] === name) left.push({ key, file });
+                const open = [];
+                for (const { key, file } of left) try { const handle = await file.createSyncAccessHandle(); open.push({ key, handle, size: await handle.getSize() }); } catch { /* another writer's */ }
+                return open;
+            };
+            const drop = async (dir, { key, handle }) => { await handle.close(); try { await dir.removeEntry(key); } catch { /* the next one tries again */ } };
+            const openFile = (path, name, goOn, number) => alone(path, name, async () => {
+                const dir = await folder(path), left = (await openLeft(dir, name)).sort((x, y) => y.size - x.size);
+                const own = goOn ? left.shift() : null;                     // the largest
+                for (const other of left) await drop(dir, other);
+                if (own) return { path, dir, name, ...own };
+                const key = `${name}.${number}.writing`;
+                return { path, dir, name, key, handle: await (await dir.getFileHandle(key, { create: true })).createSyncAccessHandle(), size: 0 };
+            });
+            const finish = file => async bytes => {
+                try { await file.handle.flush(); } finally { await file.handle.close(); }
+                const written = await file.dir.getFileHandle(file.key), size = (await written.getFile()).size;
+                // Safari 26 and iOS let another page remove or rename a file under its handle
+                if (size !== bytes) throw new Error(`${file.name} has ${size} bytes after ${bytes} were written: something else has changed it`);
+                for (let tries = 0; ; tries++) {
+                    // both arguments: Safari has no other form. A file of that name is replaced. A lock can stay for a moment after its handle is closed
+                    try { await written.move(file.dir, file.name); return; }
+                    catch (e) { if (tries === 20 || e.name !== 'NoModificationAllowedError' && e.name !== 'InvalidStateError') throw e; }
+                    await new Promise(r => setTimeout(r, 50));
                 }
-                if (!found) {
-                    const own = `${name}.${id}.writing`;
-                    found = { dir, name: own, handle: await (await dir.getFileHandle(own, { create: true })).createSyncAccessHandle() };
-                }
-                found.size = await found.handle.getSize();
-                return found;
+            };
+            // unfinished files of any name in a directory that nobody writes any more; the bytes they had
+            const sweep = async path => {
+                const dir = await folder(path), names = new Set();
+                for await (const key of dir.keys()) { const m = unfinished.exec(key); if (m) names.add(m[1]); }
+                let bytes = 0;
+                for (const name of names) await alone(path, name, async () => { for (const left of await openLeft(dir, name)) { bytes += left.size; await drop(dir, left); } });
+                return bytes;
             };
             self.onmessage = async ({ data: [op, key, id, a, b, c, d] }) => {
                 try {
@@ -51,10 +74,11 @@ namespace SpawnDev.SpawnJS.Toolbox
                         const opening = openFile(a, b, c, d);
                         files.set(key, opening);
                         opening.catch(() => files.delete(key));
-                        const { size, name } = await opening;
-                        postMessage({ id, size, name });
+                        const file = await opening;
+                        postMessage({ id, size: file.size, name: file.key });
                         return;
                     }
+                    if (op === 'sweep') { postMessage({ id, size: await sweep(a) }); return; }
                     const opening = files.get(key);
                     if (!opening) throw new Error('the file is closed');
                     if (op !== 'write') files.delete(key);
@@ -63,11 +87,10 @@ namespace SpawnDev.SpawnJS.Toolbox
                         const wrote = file.handle.write(b, { at: a });
                         if (wrote !== b.length) throw new Error(`${wrote} of ${b.length} bytes were written`);
                     } else if (op === 'close') {
-                        try { await file.handle.flush(); } finally { await file.handle.close(); }
-                    } else {
-                        await file.handle.close();
-                        await file.dir.removeEntry(file.name);
-                    }
+                        await alone(file.path, file.name, async () => {
+                            try { await finish(file)(a); } catch (e) { try { await file.dir.removeEntry(file.key); } catch { /* it is gone */ } throw e; }
+                        });
+                    } else await alone(file.path, file.name, () => drop(file.dir, file));
                     postMessage({ id });
                 } catch (e) { postMessage({ id, error: `${e.name}: ${e.message}` }); }
             };
@@ -200,20 +223,9 @@ namespace SpawnDev.SpawnJS.Toolbox
                     catch (Exception e) { throw new IOException($"{_name} could not be committed: {e.Message}", e); }
                     return;
                 }
-                try
-                {
-                    await Ask("close");
-                    using var written = await _directory.GetFileHandle(_writing!);
-                    // in Safari another page can take the file away and put another one there while this one writes
-                    using (var file = await written.GetFile()) if (file.Size != Length) throw new IOException($"{_name} has {file.Size} bytes after {Length} were written: something else has changed it");
-                    // both arguments: Safari has no other form. A file of that name is replaced
-                    await Unlocked(() => written.Move(_directory, _name));
-                }
-                catch (Exception e)
-                {
-                    await RemoveUnfinished();
-                    throw e is IOException ? e : new IOException($"{_name} was written, but could not get its name: {e.Message}", e);
-                }
+                // the worker compares the size and gives the file its name
+                try { await Ask("close", Length); }
+                catch { await RemoveUnfinished(); throw; }
             }
             finally { _stream?.Dispose(); _directory.Dispose(); }
         }
@@ -251,6 +263,21 @@ namespace SpawnDev.SpawnJS.Toolbox
         public void Dispose() => _ = AbortAsync();
         /// <summary><see cref="AbortAsync"/> when <see cref="CloseAsync"/> was not called.</summary>
         public async ValueTask DisposeAsync() => await AbortAsync();
+
+        /// <summary>
+        /// Removes what pages that ended have left unfinished in <paramref name="directory"/>, of whatever name, and never what is being written, in this page or another one. Returns the bytes that were freed. Only writers in a worker leave
+        /// such files; <c>createWritable()</c> does not.
+        /// </summary>
+        public static async Task<long> RemoveUnfinished(FileSystemDirectoryHandle directory)
+        {
+            ArgumentNullException.ThrowIfNull(directory);
+            var path = await PathOf(directory);
+            var worker = path == null ? null : GetWorker();
+            if (worker == null) return 0;
+            using var sweeper = new OPFSFileWriter(directory.JSRefCopy<FileSystemDirectoryHandle>(), "unfinished files", worker) { _ended = true };
+            try { return (await sweeper.Ask("sweep", path!.ToArray())).Size; }
+            finally { sweeper._directory.Dispose(); }
+        }
 
         /// <summary>For tests: ends the worker in the middle of whatever it does, as a page that is closed does. Writers that use it fail; the next one starts another.</summary>
         public static void EndWorker() => StopWorker("The writer's worker was ended", false);
