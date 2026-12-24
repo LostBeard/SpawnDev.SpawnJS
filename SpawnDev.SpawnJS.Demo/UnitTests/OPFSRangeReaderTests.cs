@@ -471,12 +471,12 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                 {
                     var rnd = new Random(41);
                     long[] At(int n, int count) { var o = new long[n]; for (int i = 0; i < n; i++) o[i] = rnd.Next(all.Length - count); return o; }
-                    // the first message of a reader opens it in the others: 0 loses nothing, 1 to 7 some of those, 20 also the reads and what is sent again
-                    foreach (var (lost, answers) in new[] { (0, 0), (1, 0), (3, 0), (7, 0), (20, 0), (0, 1), (0, 3), (3, 2) })
+                    // the first message of a reader opens it in the others: 0 loses nothing, 1 to 5 some of those, 20 also the reads and what is sent again
+                    foreach (var (lost, answers) in new[] { (0, 0), (1, 0), (3, 0), (5, 0), (20, 0), (0, 1), (0, 3), (3, 2) })
                         foreach (bool shared in new[] { false, true })
                         {
                             using var reader = await OPFSRangeReader.Open(files);
-                            if (lost > 7) await Check(reader, all, At(4, 72), null, 72, "before");      // opened everywhere: only reads are lost
+                            if (lost > 5) await Check(reader, all, At(4, 72), null, 72, "before");      // opened everywhere: only reads are lost
                             OPFSRangeReader.LoseMessages(lost, answers);
                             for (int i = 0; i < 6; i++)
                             {
@@ -488,7 +488,8 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                                 for (int r = 0; r < at.Length; r++)
                                     if (!bytes.AsSpan(r * 3000, 3000).SequenceEqual(all.AsSpan((int)at[r], 3000))) throw new Exception($"{lost} messages and {answers} answers lost, shared {shared}, read {i}: range {r} is wrong");
                             }
-                            if (!reader.UsesSyncAccess) throw new Exception($"{lost} messages and {answers} answers lost, shared {shared}: not sent again, the reader fell back to slices");
+                            // one message is sent six times, then the read comes another way: 20 losses can hit the same one so often, fewer than six cannot
+                            if (lost < 6 && !reader.UsesSyncAccess) throw new Exception($"{lost} messages and {answers} answers lost, shared {shared}: not sent again, the reader fell back to slices");
                         }
                     // more than it asks for again: the read comes another way
                     using (var reader = await OPFSRangeReader.Open(files))
