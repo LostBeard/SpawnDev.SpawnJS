@@ -2,7 +2,11 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
-## Unreleased
+## SpawnDev.SpawnJS.Blazor 3.0.21 - 2026-12-24
+
+- **Built on SpawnDev.SpawnJS 3.0.21; no change of its own.**
+
+## SpawnDev.SpawnJS 3.0.21 - 2026-12-24
 
 - **New: `OPFSFileWriter` writes a file whose name has the bytes only once they are all there,** in pieces, at any position, from JS arrays or .NET's memory: `Create(directory, name, goOn)`, `Write`, `CloseAsync`, `AbortAsync`. In Chrome
   and Firefox it uses `createWritable()`. In Safari that leaves its temporary file on the disk after every `close()` ([WebKit bug 337393](https://bugs.webkit.org/show_bug.cgi?id=337393)), so there the writer uses a sync access handle in a
