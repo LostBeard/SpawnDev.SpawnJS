@@ -179,7 +179,12 @@ namespace SpawnDev.SpawnJS.Toolbox
             _ended = true;
             try
             {
-                if (_worker == null) { await _stream!.Close(); return; }
+                if (_worker == null)
+                {
+                    try { await _stream!.Close(); }
+                    catch (Exception e) { throw new IOException($"{_name} could not be committed: {e.Message}", e); }
+                    return;
+                }
                 try
                 {
                     await Ask("close");
