@@ -4,6 +4,7 @@ All notable changes to SpawnDev.SpawnJS.
 
 ## Unreleased
 
+- New: `FileSystemHandle.Move(directory, name)`, `Move(directory)` and `Move(name)`, for files of the origin private file system. The first form is the one that also works in Safari (measured by Lore).
 - Documentation: `ReadableStream.PipeTo` into a file does not go through `FileSystemWritableFileStream.Write`, so 3.0.20's fix for Safari does not reach it. A stream whose chunks are parts of a buffer
   still stores whole buffers there; copy such chunks on the way (measured by Lore: twice the bytes in the file). The body of a small `fetch` came as whole buffers and was right.
 
