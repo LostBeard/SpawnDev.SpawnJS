@@ -11,6 +11,8 @@ permissions:
   contents: read
 jobs:
   publish:
+    # [modes] in the message of a push: only the test runner's modes, no browsers
+    if: ${{ !contains(github.event.head_commit.message, '[modes]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -43,7 +45,7 @@ jobs:
         with: { name: demo, path: wwwroot }
       - run: BROWSER=${{ matrix.browser }} node Tools/browser_tests.mjs wwwroot
   modes:
-    strategy: { fail-fast: false, matrix: { mode: [plain, persistent, trimmed] } }
+    strategy: { fail-fast: false, matrix: { mode: [untrimmed, persistent, trimmed] } }
     name: ${{ matrix.mode }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -52,10 +54,16 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with: { dotnet-version: 10.0.x }
       - run: dotnet workload install wasm-tools
-      # the development server answers 404 when `dotnet run` has to build the demo first (seen here, on a fresh machine)
-      - if: matrix.mode != 'trimmed'
+      # The development server of the WebAssembly SDK (WasmAppHost) answers 404 to every address on these machines, so the pages are published:
+      # untrimmed for what a development server gives, trimmed as an app ships, and trimmed in a persistent profile.
+      - if: matrix.mode == 'untrimmed'
         run: |
-          dotnet build SpawnDev.SpawnJS.Demo -c Release --nologo -v q
-          (dotnet run -c Release --no-build --project SpawnDev.SpawnJS.Demo > server.log 2>&1 & echo $! > pid); sleep 12; cat server.log; curl -sI http://localhost:5150/ | head -3; curl -sI http://localhost:5150/index.html | head -3; pkill -f SpawnDev.SpawnJS.Demo || true; sleep 1
-      - run: |
-          if [ ${{ matrix.mode }} = plain ]; then dotnet run --project SpawnJS.TestRunner; else dotnet run --project SpawnJS.TestRunner -- --${{ matrix.mode }}; fi
+          dotnet publish SpawnDev.SpawnJS.Demo -c Release --nologo -v q -p:PublishTrimmed=false -o out
+          echo "assemblies: $(ls out/wwwroot/_framework/*.wasm | wc -l), $(du -ch out/wwwroot/_framework/*.wasm | tail -1)"
+          (cd out/wwwroot && exec python3 -m http.server 5151) > /dev/null 2>&1 &
+          sleep 3; curl -sI http://localhost:5151/ | head -1
+          dotnet run --project SpawnJS.TestRunner -- --url http://localhost:5151
+      - if: matrix.mode == 'persistent'
+        run: dotnet run --project SpawnJS.TestRunner -- --trimmed --persistent
+      - if: matrix.mode == 'trimmed'
+        run: dotnet run --project SpawnJS.TestRunner -- --trimmed
