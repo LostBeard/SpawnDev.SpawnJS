@@ -6,7 +6,7 @@ on:
         description: run tests whose name contains this (empty for all)
         default: ''
   push:
-    branches: ['lore/**']
+    branches: [lore/run-all]
 permissions:
   contents: read
 jobs:
@@ -15,6 +15,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
+        with: { ref: df98f27fea229a077523a50f022d522db6d7ad6f }
       - uses: actions/setup-dotnet@v5
         with: { dotnet-version: 10.0.x }
       - run: dotnet workload install wasm-tools
@@ -27,10 +28,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
+        with: { ref: df98f27fea229a077523a50f022d522db6d7ad6f }
       - uses: actions/download-artifact@v5
         with: { name: demo, path: wwwroot }
       - run: sudo safaridriver --enable
-      - run: node Tools/browser_tests.mjs wwwroot "${{ inputs.filter || 'OPFS' }}"
+      - run: node Tools/browser_tests.mjs wwwroot
   others:
     needs: publish
     strategy: { fail-fast: false, matrix: { browser: [firefox, chrome] } }
@@ -39,6 +41,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
+        with: { ref: df98f27fea229a077523a50f022d522db6d7ad6f }
       - uses: actions/download-artifact@v5
         with: { name: demo, path: wwwroot }
-      - run: BROWSER=${{ matrix.browser }} node Tools/browser_tests.mjs wwwroot "${{ inputs.filter || 'OPFS' }}"
+      - run: BROWSER=${{ matrix.browser }} node Tools/browser_tests.mjs wwwroot
