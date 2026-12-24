@@ -53,6 +53,21 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
             }
         }
 
+        // A file changed under the reader: an error, or the bytes it had when the reader was made. Chrome and Firefox refuse to read an old File; Safari still gives its bytes
+        static async Task NeverWrong(OPFSRangeReader reader, byte[] all, long[] offsets, int count, bool shared, string what)
+        {
+            Uint8Array got;
+            try { got = await reader.ReadRangesAsync(offsets, count, shared); } catch (Exception) { return; }
+            using (got)
+            {
+                var bytes = got.ReadBytes();
+                if (bytes.Length != offsets.Length * count) throw new Exception($"{what}: {bytes.Length} bytes for {offsets.Length * count}, and no error");
+                for (int r = 0; r < offsets.Length; r++)
+                    if (!bytes.AsSpan(r * count, count).SequenceEqual(all.AsSpan((int)offsets[r], count))) throw new Exception($"{what}: WRONG BYTES in range {r}, and no error");
+            }
+            Console.WriteLine($"[report] {what}: gave the bytes from before the change");
+        }
+
         static async Task Check(OPFSRangeReader reader, byte[] all, long[] offsets, int[]? counts, int each, string what, bool? shared = null)
         {
             using var got = shared is bool s ? (counts == null ? await reader.ReadRangesAsync(offsets, each, s) : await reader.ReadRangesAsync(offsets, counts, s))
@@ -297,7 +312,7 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                         using var reader = await OPFSRangeReader.Open(files);
                         using (var w = await files[bad].CreateWritable()) { await w.Write(new byte[10]); await w.Close(); }      // shorter than when the reader looked
                         var offsets = new long[24]; for (int i = 0; i < offsets.Length; i++) offsets[i] = i * 9000L / 4 + 50;
-                        var read = Throws<Exception>(async () => { using var got = await reader.ReadRangesAsync(offsets, 2000, true); }, $"file {bad} changed, a read over all files");
+                        var read = NeverWrong(reader, all, offsets, 2000, true, $"file {bad} changed, a read over all files");
                         if (await Task.WhenAny(read, Task.Delay(10000)) != read) throw new Exception($"file {bad} changed: the read does not end");
                         await read;
                     });
@@ -391,7 +406,7 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                         {
                             using (var w = await files[2].CreateWritable()) { await w.Write(new byte[123]); await w.Close(); }
                             long at = 0; for (int i = 0; i < 2; i++) at += sizes[i];
-                            await Throws<Exception>(async () => { using var got = await reader.ReadRangesAsync(new[] { at + 10 }, 72); }, "a read of a file that was replaced");
+                            await NeverWrong(reader, all, new[] { at + 10 }, 72, false, "a read of a file that was replaced");
                         }
                     });
                     // no path: slices
