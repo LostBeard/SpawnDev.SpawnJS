@@ -2,14 +2,20 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
-## SpawnDev.SpawnJS 3.0.19 - unreleased
+## SpawnDev.SpawnJS.Blazor 3.0.19 - 2026-12-24
+
+- **Built on SpawnDev.SpawnJS 3.0.19; no change of its own.**
+
+## SpawnDev.SpawnJS 3.0.19 - 2026-12-24
 
 - **`GPUAdapterInfo.IsFallbackAdapter`, and `GPUAdapter.IsFallbackAdapter` works in current browsers.** The specification moved the property from the
   adapter to its info; the adapter's property reads both places. (Asked for by Nog.)
 - **New: `OPFSRangeReader.ReadRangesAsync(offsets, counts, into)` reads into a `SharedArrayBuffer` of the caller's,** which can be used for one read after another. A browser gives
   shared memory back late or never: every worker that wrote into it keeps it until its own next garbage collection. With `shared: true`, which takes new memory for every read,
   Chrome held 17 GB after 82 reads of 200 MB and then failed with `Array buffer allocation failed`; with one buffer for all reads it holds 0.6 GB. Who reads much should use
-  this one; `shared: true` stays right for a few reads. After a call on a reader that was disposed meanwhile, the buffer must not be used again (workers may still write into it). Found with Qwen4 in ILGPU.ML.
+  this one; `shared: true` stays right for a few reads. After a call on a reader that was disposed meanwhile, the buffer must not be used again (workers may still write into it). Found with Qwen4 in ILGPU.ML
+  (six answers in one page of Chrome, 29 GB of reads: at most 3.5 GB of the computer's memory).
+  Tested in Chrome 159 on Windows and macOS; in Firefox 159 (Playwright's, macOS) through ILGPU.ML's tests; not in Safari.
 
 ## SpawnDev.SpawnJS.Blazor 3.0.18 - 2026-12-23
 
