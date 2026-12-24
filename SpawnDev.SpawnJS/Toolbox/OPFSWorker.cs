@@ -27,6 +27,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         // in place:    [ 'place', key, id, path of the directory, name, length or -1 ], [ 'read', key, id, position, length ], [ 'flush', key, id ], [ 'release', key, id ]
         // both:        [ 'write', key, id, position, bytes ], [ 'length', key, id, length ]
         // Answers { id, size, name, bytes } or { id, error, errorName }, one for each message. name: under which it is written. { lost: true }: a message came that could not be read.
+        // port: the worker itself, or a MessagePort.
         // What is asked of one open file is done in the order in which it was asked. Files are opened by path, because Safari does not send handles to a worker.
         private const string Script = """
             const files = new Map();
@@ -35,12 +36,21 @@ namespace SpawnDev.SpawnJS.Toolbox
             const alone = (path, name, run) => navigator.locks.request('OPFSFileWriter ' + JSON.stringify([path, name]), run);
             const folder = async path => { let dir = await navigator.storage.getDirectory(); for (const part of path) dir = await dir.getDirectoryHandle(part); return dir; };
             const unfinished = /^([^]*)\.[0-9a-f]{32}\.writing$/;       // name.number.writing, and nothing else: "a" must not take the files of "a.b"
-            // opens what others have left of a name; a file that is being written is locked and is not among them
-            const openLeft = async (dir, name) => {
-                const left = [];
-                for await (const [key, file] of dir.entries()) if (file.kind === 'file' && unfinished.exec(key)?.[1] === name) left.push({ key, file });
-                const open = [];
-                for (const { key, file } of left) try { const handle = await file.createSyncAccessHandle(); open.push({ key, handle, size: await handle.getSize() }); } catch { /* another writer's */ }
+            // The unfinished files of each directory. It is searched once, and not for each file that is written: with a file for each piece of a big torrent that would be thousands of names every time. again: once more
+            const known = new Map();
+            const search = async (dir, path, again) => {
+                const at = JSON.stringify(path);
+                let there = known.get(at);
+                if (!there || again) { there = new Set(); for await (const key of dir.keys()) if (unfinished.test(key)) there.add(key); known.set(at, there); }
+                return there;
+            };
+            // opens what others have left of a name; a file that is being written is locked and is not among them, but it may be left later
+            const openLeft = async (dir, path, name, again) => {
+                const there = await search(dir, path, again), open = [];
+                for (const key of [...there]) if (unfinished.exec(key)[1] === name) {
+                    try { const handle = await (await dir.getFileHandle(key)).createSyncAccessHandle(); open.push({ key, handle, size: await handle.getSize() }); }
+                    catch (e) { if (e.name === 'NotFoundError') there.delete(key); }
+                }
                 return open;
             };
             const drop = async (dir, { key, handle }) => { await handle.close(); try { await dir.removeEntry(key); } catch { /* the next one tries again */ } };
@@ -48,7 +58,7 @@ namespace SpawnDev.SpawnJS.Toolbox
             // begin: 0 from nothing, 1 with what is left, 2 from nothing, but the file has to be there, 3 with a copy of the file
             const openFile = (path, name, begin, number) => alone(path, name, async () => {
                 const dir = await folder(path), old = begin > 1 ? await (await dir.getFileHandle(name)).getFile() : null;
-                const left = (await openLeft(dir, name)).sort((x, y) => y.size - x.size);
+                const left = (await openLeft(dir, path, name, begin === 1)).sort((x, y) => y.size - x.size);
                 const own = begin === 1 ? left.shift() : null;              // the largest
                 for (const other of left) await drop(dir, other);
                 if (own) return { path, dir, name, ...own };
@@ -84,23 +94,28 @@ namespace SpawnDev.SpawnJS.Toolbox
             };
             // unfinished files of any name in a directory that nobody writes any more; the bytes they had
             const sweep = async path => {
-                const dir = await folder(path), names = new Set();
-                for await (const key of dir.keys()) { const m = unfinished.exec(key); if (m) names.add(m[1]); }
+                const dir = await folder(path), names = new Set([...await search(dir, path, true)].map(key => unfinished.exec(key)[1]));
                 let bytes = 0;
-                for (const name of names) await alone(path, name, async () => { for (const left of await openLeft(dir, name)) { bytes += left.size; await drop(dir, left); } });
+                for (const name of names) await alone(path, name, async () => { for (const left of await openLeft(dir, path, name, false)) { bytes += left.size; await drop(dir, left); } });
                 return bytes;
             };
-            self.onmessage = async ({ data: [op, key, id, a, b, c, d] }) => {
+            port.onmessage = async ({ data: [op, key, id, a, b, c, d] }) => {
                 try {
+                    if (op === 'end') {         // where the script is not in a worker of its own, which takes its files with it when it ends
+                        port.close();
+                        for (const opening of files.values()) opening.then(file => file.handle.close()).catch(() => { });
+                        files.clear();
+                        return;
+                    }
                     if (op === 'open' || op === 'place') {
                         const opening = op === 'open' ? openFile(a, b, c, d) : openPlace(a, b, c);
                         files.set(key, opening);
                         opening.catch(() => files.delete(key));
                         const file = await opening;
-                        postMessage({ id, size: file.size, name: file.key });
+                        port.postMessage({ id, size: file.size, name: file.key });
                         return;
                     }
-                    if (op === 'sweep') { postMessage({ id, size: await sweep(a) }); return; }
+                    if (op === 'sweep') { port.postMessage({ id, size: await sweep(a) }); return; }
                     const opening = files.get(key);
                     if (!opening) throw new Error('the file is closed');
                     if (op === 'close' || op === 'abort' || op === 'release') files.delete(key);
@@ -109,7 +124,7 @@ namespace SpawnDev.SpawnJS.Toolbox
                     else if (op === 'length') await file.handle.truncate(a);
                     else if (op === 'read') {
                         const bytes = new Uint8Array(b), read = file.handle.read(bytes, { at: a }), all = read === b ? bytes : bytes.slice(0, read);
-                        postMessage({ id, bytes: all }, [all.buffer]);
+                        port.postMessage({ id, bytes: all }, [all.buffer]);
                         return;
                     } else if (op === 'flush') {
                         const failed = file.failed; file.failed = null;     // a write that nobody waited for must not look as if it were on the disk
@@ -122,13 +137,13 @@ namespace SpawnDev.SpawnJS.Toolbox
                             try { await finish(file)(a); } catch (e) { try { await file.dir.removeEntry(file.key); } catch { /* it is gone */ } throw e; }
                         });
                     } else await alone(file.path, file.name, () => drop(file.dir, file));
-                    postMessage({ id });
-                } catch (e) { postMessage({ id, error: e.message, errorName: e.name }); }
+                    port.postMessage({ id });
+                } catch (e) { port.postMessage({ id, error: e.message, errorName: e.name }); }
             };
-            self.onmessageerror = () => postMessage({ lost: true });
+            port.onmessageerror = () => port.postMessage({ lost: true });
             """;
 
-        private static Worker? s_worker;
+        private static IMessagePort? s_worker;
         private static int s_ids;
         private static readonly Dictionary<int, TaskCompletionSource<Answer>> s_pending = new();
 
@@ -157,16 +172,35 @@ namespace SpawnDev.SpawnJS.Toolbox
             return await root.Resolve(handle);
         }
 
-        /// <summary>Null: this browser has none here, or it did not start.</summary>
-        internal static Worker? Get()
+        /// <summary>
+        /// Null: there is no way here, or it did not start. Else a worker, or a port to the same script right here: a shared worker in Safari can start no worker, but it has sync access handles itself (measured by Lore, 27 and 26.4, macOS and
+        /// iOS). In Chrome it has neither.
+        /// </summary>
+        internal static IMessagePort? Get()
         {
-            if (s_worker != null || Failed || !SpawnJSRuntime.Instance!.Has("Worker")) return s_worker;
+            if (s_worker != null || Failed) return s_worker;
+            var js = SpawnJSRuntime.Instance!;
             try
             {
-                s_worker = QuickWorker.CreateWorkersFromJS(Script, 1)[0];
+                if (js.Has("Worker"))
+                {
+                    var worker = QuickWorker.CreateWorkersFromJS("const port = self;" + Script, 1)[0];
+                    worker.OnError += OnError;
+                    s_worker = worker;
+                }
+                else if (js.Has("FileSystemFileHandle?.prototype.createSyncAccessHandle"))
+                {
+                    using var channel = new MessageChannel();
+                    using var there = channel.Port2;
+                    using var run = js.Call<string, Function>("eval", "(port => {" + Script + "})");
+                    run.CallVoid(null, there);
+                    var here = channel.Port1;
+                    s_worker = here;
+                    here.Start();
+                }
+                else return null;
                 s_worker.OnMessage += OnMessage;
                 s_worker.OnMessageError += OnMessageError;
-                s_worker.OnError += OnError;
             }
             catch { Stop("The writer's worker could not start", true); }
             return s_worker;
@@ -177,13 +211,18 @@ namespace SpawnDev.SpawnJS.Toolbox
             Failed |= failed;
             var worker = s_worker;
             s_worker = null;
-            if (worker != null) { worker.OnMessage -= OnMessage; worker.OnMessageError -= OnMessageError; worker.OnError -= OnError; worker.Terminate(); worker.Dispose(); }
+            if (worker != null)
+            {
+                worker.OnMessage -= OnMessage; worker.OnMessageError -= OnMessageError;
+                if (worker is Worker own) { own.OnError -= OnError; own.Terminate(); } else worker.PostMessage(new object[] { "end" });
+                worker.Dispose();
+            }
             foreach (var done in new List<TaskCompletionSource<Answer>>(s_pending.Values)) done.TrySetException(failed ? new NotSupportedException(why) : new IOException(why));
         }
 
         /// <summary>The message is on its way when this returns, before anything is awaited: what is asked first is done first.</summary>
         /// <exception cref="IOException">The worker has ended, or something failed in it; then the <see cref="Exception.InnerException"/> is a <see cref="JSException"/> with the error's name.</exception>
-        internal static async Task<Answer> Ask(Worker worker, int key, string name, string op, object[]? transfer, params object[] rest)
+        internal static async Task<Answer> Ask(IMessagePort worker, int key, string name, string op, object[]? transfer, params object[] rest)
         {
             if (!ReferenceEquals(worker, s_worker)) throw new IOException($"{name}: the worker that wrote it has ended");
             int id = ++s_ids;
@@ -201,7 +240,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         }
 
         /// <param name="own">The array is ours, so it can be handed to the worker as it is.</param>
-        internal static async Task Write(Worker worker, int key, string name, Uint8Array data, long position, bool own)
+        internal static async Task Write(IMessagePort worker, int key, string name, Uint8Array data, long position, bool own)
         {
             using var copy = own ? null : data.Slice();              // sending a view would copy the whole buffer under it
             using var buffer = (copy ?? data).Buffer;

@@ -13,7 +13,7 @@ namespace SpawnDev.SpawnJS.Toolbox
     /// </remarks>
     public sealed class OPFSFile : IAsyncDisposable, IDisposable
     {
-        private readonly Worker _worker;
+        private readonly IMessagePort _worker;
         private readonly string _name;
         private readonly int _key = OPFSWorker.NewKey();
         private bool _closed;
@@ -21,14 +21,14 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// <summary>How many bytes the file has.</summary>
         public long Length { get; private set; }
 
-        private OPFSFile(Worker worker, string name) { _worker = worker; _name = name; }
+        private OPFSFile(IMessagePort worker, string name) { _worker = worker; _name = name; }
 
         /// <summary>Opens <paramref name="name"/> in <paramref name="directory"/>, and creates it if it is not there.</summary>
         /// <param name="directory">The directory. It stays the caller's.</param>
         /// <param name="name">The file's name in it.</param>
         /// <param name="length">Null: the file stays as long as it is. Else it gets this length: what is behind it is cut off, what is missing is zeros.</param>
         /// <exception cref="JSException">With <see cref="JSException.Name"/> "NoModificationAllowedError", in every browser: the file is locked, for example by another tab.</exception>
-        /// <exception cref="NotSupportedException">No worker can be started here, or the directory is not in the origin private file system.</exception>
+        /// <exception cref="NotSupportedException">No worker can be started here, or the directory is not in the origin private file system. Known: a shared worker in Chrome.</exception>
         public static async Task<OPFSFile> Open(FileSystemDirectoryHandle directory, string name, long? length = null)
         {
             ArgumentNullException.ThrowIfNull(directory);
@@ -99,10 +99,10 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// <summary><see cref="CloseAsync"/></summary>
         public async ValueTask DisposeAsync() => await CloseAsync();
 
-        private Task<OPFSWorker.Answer> Ask(string op, params object[] rest)
+        private async Task<OPFSWorker.Answer> Ask(string op, params object[] rest)
         {
             ObjectDisposedException.ThrowIf(_closed, this);
-            return OPFSWorker.AsJSException(() => OPFSWorker.Ask(_worker, _key, _name, op, null, rest));
+            return await OPFSWorker.AsJSException(() => OPFSWorker.Ask(_worker, _key, _name, op, null, rest));
         }
     }
 }
