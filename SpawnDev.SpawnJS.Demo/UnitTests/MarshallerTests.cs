@@ -389,6 +389,26 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                 }
             });
 
+            // The specification moved isFallbackAdapter from the adapter to its info: new browsers have it only there, older ones only on the adapter.
+            Test("GPUAdapter.IsFallbackAdapter", () =>
+            {
+                foreach (var (json, adapter, info) in new[]
+                {
+                    ("{\"info\":{\"isFallbackAdapter\":true}}", true, true),
+                    ("{\"info\":{\"isFallbackAdapter\":false}}", false, false),
+                    ("{\"info\":{},\"isFallbackAdapter\":true}", true, false),
+                    ("{\"isFallbackAdapter\":true}", true, (bool?)null),
+                    ("{\"info\":{}}", false, false),
+                })
+                {
+                    using var a = JS.Call<string, GPUAdapter>("JSON.parse", json);
+                    AssertEqual(a.IsFallbackAdapter, adapter, json);
+                    if (info == null) continue;
+                    using var i = a.Info;
+                    AssertEqual(i.IsFallbackAdapter, info.Value, "info of " + json);
+                }
+            });
+
             // A POCO member typed as a Union (BufferSource = Union<ArrayBuffer, TypedArray, DataView, byte[]>) holding a
             // byte[] must cross as a Uint8Array. Pbkdf2Params.Salt reached SubtleCrypto.deriveKey missing ("Pbkdf2Params:
             // salt: Missing required property"), so every AES-GCM key derivation failed (found in Anaglyphohol).

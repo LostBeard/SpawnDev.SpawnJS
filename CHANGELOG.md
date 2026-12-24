@@ -2,6 +2,11 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
+## SpawnDev.SpawnJS 3.0.19 - unreleased
+
+- **`GPUAdapterInfo.IsFallbackAdapter`, and `GPUAdapter.IsFallbackAdapter` works in current browsers.** The specification moved the property from the
+  adapter to its info; the adapter's property reads both places. (Asked for by Nog.)
+
 ## SpawnDev.SpawnJS.Blazor 3.0.18 - 2026-12-23
 
 - **Built on SpawnDev.SpawnJS 3.0.18; no change of its own.**
