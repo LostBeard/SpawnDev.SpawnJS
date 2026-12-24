@@ -212,6 +212,50 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                     finally { OPFSRangeReader.WorkerCount = was; OPFSRangeReader.ReadOnlyHandlesEnabled = true; }
                 });
 
+            // for who reads much: one piece of shared memory for all reads (needs --persistent, the runner's default page has no SharedArrayBuffer)
+            foreach (bool alone in new[] { false, true })
+                await testAsync($"OPFSRangeReader reads into the same shared memory again and again{(alone ? ", a file open in one worker only" : "")}", async () =>
+                {
+                    if (!JS.Has("SharedArrayBuffer")) { Console.WriteLine("[report] OPFSRangeReader into the caller's shared memory: no SharedArrayBuffer here, nothing tested"); return; }
+                    int was = OPFSRangeReader.WorkerCount;
+                    OPFSRangeReader.ReadOnlyHandlesEnabled = !alone;
+                    try
+                    {
+                        foreach (int workers in new[] { 1, 3, 16 })
+                        {
+                            OPFSRangeReader.WorkerCount = workers;
+                            await WithFiles(new[] { 900, 0, 1100, 70, 3000, 1, 2500, 800, 4000, 333, 72, 5000 }, async (_, files, all) =>
+                            {
+                                using var reader = await OPFSRangeReader.Open(files);
+                                const int Size = 60000;
+                                using var first = new SharedArrayBuffer(Size); using var second = new SharedArrayBuffer(Size);
+                                using var firstAll = new Uint8Array(first); using var secondAll = new Uint8Array(second);
+                                var rnd = new Random(workers);
+                                async Task Read(SharedArrayBuffer into, Uint8Array whole, string what)
+                                {
+                                    int n = 1 + rnd.Next(12); var counts = new int[n]; var offsets = new long[n]; int total = 0;
+                                    for (int i = 0; i < n; i++) { counts[i] = rnd.Next(4) == 0 ? 0 : rnd.Next(3000); offsets[i] = rnd.Next(all.Length - counts[i] + 1); total += counts[i]; }
+                                    byte mark = (byte)rnd.Next(1, 255); whole.FillVoid(mark);
+                                    using var got = await reader.ReadRangesAsync(offsets, counts, into);
+                                    Compare(got, all, offsets, counts, 0, what);
+                                    var there = whole.ReadBytes();
+                                    if (total > 0 && !there.AsSpan(0, total).SequenceEqual(got.ReadBytes())) throw new Exception($"{what}: the result is not in the memory that was given");
+                                    if (there.AsSpan(total).IndexOfAnyExcept(mark) is >= 0 and var at) throw new Exception($"{what}: byte {total + at} behind the {total} that were read was written");
+                                }
+                                for (int t = 0; t < 12; t++) await Read(first, firstAll, $"{workers} worker(s), read {t}");
+                                for (int t = 0; t < 6; t++) await Task.WhenAll(Read(first, firstAll, $"{workers} worker(s), pair {t}, first"), Read(second, secondAll, $"{workers} worker(s), pair {t}, second"));
+                                // as large as the memory, and one byte more
+                                var full = new long[] { 0, 0, 0, 0 }; int quarter = Size / 4;
+                                using (var got = await reader.ReadRangesAsync(full, new[] { quarter, quarter, quarter, quarter }, first)) Compare(got, all, full, null, quarter, $"{workers} worker(s), full");
+                                await Throws<ArgumentException>(() => reader.ReadRangesAsync(full, new[] { quarter, quarter, quarter, quarter + 1 }, first), "one byte too much");
+                                await Throws<ArgumentOutOfRangeException>(() => reader.ReadRangesAsync(new long[] { all.Length - 71 }, new[] { 72 }, first), "a range past the end");
+                                if (!reader.UsesSyncAccess) throw new Exception($"{workers} worker(s): fell back to slices");
+                            });
+                        }
+                    }
+                    finally { OPFSRangeReader.WorkerCount = was; OPFSRangeReader.ReadOnlyHandlesEnabled = true; }
+                });
+
             await testAsync("OPFSRangeReader starts in any file where a handle locks its file for everyone", async () =>
             {
                 // as in Safari and Firefox, which know no read-only handles: a file is open in the one worker it belongs to, also when the first range a reader ever gets lies in another worker's file (Data, 2026-12-23)
@@ -267,6 +311,11 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                     using var writable = await files[1].CreateWritable();
                     await Check(reader, all, new long[] { 10, 4000, 200 }, null, 72, "the file that is not locked", true);
                     await Check(reader, all, new long[] { 10, 4990, 6000, 7000, 300 }, null, 72, "into the locked file", true);
+                    if (JS.Has("SharedArrayBuffer"))
+                    {
+                        using var mine = new SharedArrayBuffer(1000); using var got = await reader.ReadRangesAsync(new long[] { 4990, 20 }, new[] { 300, 72 }, mine);
+                        Compare(got, all, new long[] { 4990, 20 }, new[] { 300, 72 }, 0, "slices, with memory given"); if (IsShared(got)) throw new Exception("slices came in shared memory");
+                    }
                     if (reader.UsesSyncAccess || reader.CanShare) throw new Exception("still on sync handles with a locked file: this case did not test the fallback");
                     await writable.Abort();
                 });

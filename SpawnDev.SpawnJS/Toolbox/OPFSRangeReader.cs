@@ -23,7 +23,8 @@ namespace SpawnDev.SpawnJS.Toolbox
         // [ 'kid', port ]; answers { id, bytes, error }. starts: the first byte of each file, then the total length.
         // The first worker splits a read over the others, through their ports, and puts the bytes in the caller's order. A sync handle reads one
         // range at a time, so the workers are what gives a cold disk several reads to do at once.
-        // shared: the result lies over a SharedArrayBuffer and every worker reads straight into its places there; the first one only waits.
+        // shared: the result lies over a SharedArrayBuffer and every worker reads straight into its places there; the first one only waits. true: over one of
+        // its own; a SharedArrayBuffer: at the beginning of that one.
         internal const string WorkerScript = """
             const readers = new Map(), kids = [], calls = new Map();
             let callIds = 0;
@@ -86,7 +87,7 @@ namespace SpawnDev.SpawnJS.Toolbox
             };
             // the same into shared memory: nothing is collected and nothing copied. The ranges go to the workers in turn, whatever file they are in; where a handle
             // locks its file for everyone, a file stays with one worker
-            const readShared = async (r, offsets, counts) => {
+            const readShared = async (r, offsets, counts, into) => {
                 if (!r || r.closed) throw new Error('the reader is closed');
                 const n = offsets.length, each = typeof counts === 'number' ? counts : -1, starts = r.starts, nFiles = r.files.length;
                 const workers = Math.min(r.workers, kids.length + 1);
@@ -108,7 +109,7 @@ namespace SpawnDev.SpawnJS.Toolbox
                         pos += take; at += take; left -= take;
                     }
                 }
-                const out = new Uint8Array(new SharedArrayBuffer(pos)), waits = [];
+                const out = into === true ? new Uint8Array(new SharedArrayBuffer(pos)) : new Uint8Array(into, 0, pos), waits = [];
                 for (let w = 1; w < workers; w++) {
                     const p = parts[w];
                     if (!p.files.length) continue;
@@ -161,7 +162,7 @@ namespace SpawnDev.SpawnJS.Toolbox
                         return;
                     }
                     if (op === 'read' && d) {
-                        answerTo.postMessage({ id: a, bytes: await readShared(r, b, c), error: null });
+                        answerTo.postMessage({ id: a, bytes: await readShared(r, b, c, d), error: null });
                         return;
                     }
                     const bytes = op === 'read' ? await read(r, b, c) : await readForFirst(r, b, c, d, e);
@@ -272,6 +273,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// Shared memory is taken by <c>GPUQueue.writeBuffer</c>, WebGL's <c>bufferData</c>, <c>TypedArray.set</c> and <c>slice</c> (which gives an ordinary copy).
         /// It is REFUSED, with a TypeError, by <c>TextDecoder.decode</c>, <c>new Blob</c>, <c>FileSystemWritableFileStream.write</c>, <c>crypto.subtle.digest</c>
         /// and <c>new ImageData</c>, and it cannot be transferred (checked in Chrome).
+        /// The browser gives this memory back late: for many or large reads use <see cref="ReadRangesAsync(long[], int[], SharedArrayBuffer)"/>.
         /// </param>
         /// <exception cref="ArgumentOutOfRangeException">A range is not inside [0, <see cref="Length"/>).</exception>
         public Task<Uint8Array> ReadRangesAsync(long[] offsets, int count, bool shared) => ReadAsync(offsets, null, count, shared);
@@ -295,7 +297,34 @@ namespace SpawnDev.SpawnJS.Toolbox
             return ReadAsync(offsets, counts, 0, shared);
         }
 
-        private async Task<Uint8Array> ReadAsync(long[] offsets, int[]? counts, int each, bool shared)
+        /// <summary>
+        /// Reads <paramref name="counts"/>[i] bytes at <paramref name="offsets"/>[i] into the beginning of <paramref name="into"/>, one range after another, and returns
+        /// them as a view of it. For who reads much: a browser gives shared memory back late or never, as each worker that wrote into it keeps it until its own next
+        /// garbage collection, which hardly ever comes. With a new <see cref="SharedArrayBuffer"/> for every read (<see cref="ReadRangesAsync(long[], int[], bool)"/>) Chrome held
+        /// 17 GB after 82 reads of 200 MB and then refused more ("Array buffer allocation failed"); with one for all of them 0.6 GB, and the reads took half the time.
+        /// </summary>
+        /// <param name="offsets">Byte offsets into the files as one address space, in any order.</param>
+        /// <param name="counts">The bytes to read at each offset.</param>
+        /// <param name="into">
+        /// At least as large as all ranges together. When a call fails, or the reader is disposed meanwhile, workers may still be writing into it: use it again only after a call
+        /// that returned. Two calls at the same time need two of them.
+        /// </param>
+        /// <returns>A view of <paramref name="into"/>, valid until it is used again; where shared reads are not possible (<see cref="CanShare"/>), an ordinary array of its own.</returns>
+        /// <exception cref="ArgumentException"><paramref name="into"/> is smaller than all ranges together.</exception>
+        /// <exception cref="ArgumentOutOfRangeException">A range is not inside [0, <see cref="Length"/>).</exception>
+        public Task<Uint8Array> ReadRangesAsync(long[] offsets, int[] counts, SharedArrayBuffer into)
+        {
+            ArgumentNullException.ThrowIfNull(counts);
+            ArgumentNullException.ThrowIfNull(offsets);
+            ArgumentNullException.ThrowIfNull(into);
+            if (counts.Length != offsets.Length) throw new ArgumentException($"{offsets.Length} offsets, {counts.Length} counts", nameof(counts));
+            long total = 0;
+            foreach (int count in counts) total += count;
+            if (total > into.ByteLength) throw new ArgumentException($"{total} bytes do not fit into {into.ByteLength}", nameof(into));
+            return ReadAsync(offsets, counts, 0, true, into);
+        }
+
+        private async Task<Uint8Array> ReadAsync(long[] offsets, int[]? counts, int each, bool shared, SharedArrayBuffer? into = null)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             ArgumentNullException.ThrowIfNull(offsets);
@@ -311,7 +340,7 @@ namespace SpawnDev.SpawnJS.Toolbox
             if (total == 0) return new Uint8Array(0);
             if (UsesSyncAccess)
             {
-                try { return await ReadInWorkerAsync(offsets, counts, each, shared && _sharedMemory); }
+                try { return await ReadInWorkerAsync(offsets, counts, each, !shared || !_sharedMemory ? false : into != null ? into : true); }
                 catch (Exception) when (!_disposed)
                 {
                     // from now on slices, which check every range's size again; the worker gives its handles (and locks) back
@@ -322,7 +351,7 @@ namespace SpawnDev.SpawnJS.Toolbox
             return await ReadSlicesAsync(offsets, counts, each, (int)total);
         }
 
-        private async Task<Uint8Array> ReadInWorkerAsync(long[] offsets, int[]? counts, int each, bool shared)
+        private async Task<Uint8Array> ReadInWorkerAsync(long[] offsets, int[]? counts, int each, object shared)
         {
             var worker = GetWorkers(_workers);
             if (!_openedInWorker)
