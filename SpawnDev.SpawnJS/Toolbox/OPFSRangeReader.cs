@@ -546,7 +546,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         private static bool CanSend(FileSystemFileHandle handle)
         {
             try { using var copy = SpawnJSRuntime.Instance!.Call<FileSystemFileHandle, FileSystemFileHandle>("structuredClone", handle); return true; }
-            catch (Exception) { return false; }      // a call that is not awaited throws .NET's own JSException, not the one of SpawnJS
+            catch (JSException) { return false; }
         }
 
         private async Task OpenInWorkerAsync(Worker worker)

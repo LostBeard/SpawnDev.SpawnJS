@@ -141,6 +141,10 @@ namespace SpawnDev.SpawnJS
                 var reader = new JSTapeReader(Tape.Result(written));
                 return marshaller.Read(ref reader);
             }
+            catch (System.Runtime.InteropServices.JavaScript.JSException thrown)
+            {
+                throw JSObjects.JSException.FromThrown(thrown);
+            }
             finally
             {
                 Tape.EndCall();

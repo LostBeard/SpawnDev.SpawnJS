@@ -2209,6 +2209,54 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                 catch (Exception ex) when (ex.Message.Contains("sync boom")) { }
             });
 
+            // A call that is not awaited throws the same class as an awaited one, with the error's name. It used to be .Net's own
+            // JSException, which has no name: "catch (JSException e) when (e.Name == ...)" missed it without a word.
+            Test("SyncCall.ThrowsTheSameJSExceptionAsAnAwaitedCall", () =>
+            {
+                JSException Fails(string what, Action call)
+                {
+                    try { call(); }
+                    catch (JSException ex)
+                    {
+                        if (ex.InnerException is not System.Runtime.InteropServices.JavaScript.JSException) throw new Exception($"{what}: .Net's own exception has to be inside, not {ex.InnerException?.GetType().FullName ?? "nothing"}");
+                        if (!ex.ToString().Contains(nameof(Fails))) throw new Exception($"{what}: ToString has to show the .Net stack, got '{ex}'");
+                        if (JS.TapeDepth != 0) throw new Exception($"{what}: {JS.TapeDepth} open frames on the tape");
+                        return ex;
+                    }
+                    catch (Exception ex) { throw new Exception($"{what}: {ex.GetType().FullName} instead of SpawnJS's JSException"); }
+                    throw new Exception($"{what}: no exception");
+                }
+                void Expect(string what, Action call, string name, string message)
+                {
+                    var ex = Fails(what, call);
+                    AssertEqual(ex.Name, name, $"{what}: the name");
+                    AssertEqual(ex.Message, message, $"{what}: the message, without the name");
+                }
+                Expect("Error", () => JS.CallVoid("SpawnJSTests.throwSync", "boom: with a colon"), "Error", "boom: with a colon");
+                Expect("DOMException", () => JS.CallVoid("SpawnJSTests.throwSyncDOMException", "no such file", "NotFoundError"), "NotFoundError", "no such file");
+                Expect("DOMException, with a result", () => JS.Call<string, string, string>("SpawnJSTests.throwSyncDOMException", "no such file", "NotFoundError"), "NotFoundError", "no such file");
+                Expect("a string", () => JS.CallVoid("SpawnJSTests.throwSyncString", "only: text"), "", "only: text");
+                Expect("undefined", () => JS.CallVoid("SpawnJSTests.throwSyncUndefined"), "", "Unknown error");
+                using var proxy = JS.Call<SpawnJSObjectReference>("SpawnJSTests.throwingProxy")!;
+                Expect("Get", () => proxy.Get<string>("x"), "SecurityError", "no access");
+                Expect("Set", () => proxy.Set("x", 1), "SecurityError", "no access");
+                Expect("Has", () => proxy.Has("x"), "SecurityError", "no access");
+                Expect("Has, by number", () => proxy.Has(1), "SecurityError", "no access");
+                Expect("Delete", () => proxy.Delete("x"), "SecurityError", "no access");
+                Expect("Delete, by number", () => proxy.Delete(1), "SecurityError", "no access");
+                AssertEqual(JS.Call<string, string>("String", "after"), "after", "the next call");
+            });
+
+            // An exception of .Net code that Javascript called comes back as what it was
+            Test("SyncCall.ExceptionOfACallbackStaysWhatItWas", () =>
+            {
+                using var callback = Callback.Create(() => throw new InvalidOperationException("mine"));
+                try { JS.CallVoid("SpawnJSTests.callIt", callback); }
+                catch (InvalidOperationException ex) when (ex.Message == "mine") { return; }
+                catch (Exception ex) { throw new Exception($"{ex.GetType().FullName}: {ex.Message} instead of the callback's own exception"); }
+                throw new Exception("no exception");
+            });
+
             await TestAsync("TaskMarshaller.OutCompletedTaskOfT", async () =>
             {
                 JS.Set(K, Task.FromResult(42));

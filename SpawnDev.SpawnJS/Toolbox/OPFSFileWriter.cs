@@ -259,7 +259,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         private static bool CanClone(FileSystemHandle handle)
         {
             try { using var copy = SpawnJSRuntime.Instance!.Call<FileSystemHandle, FileSystemHandle>("structuredClone", handle); return true; }
-            catch (Exception) { return false; }      // a call that is not awaited throws .NET's own JSException, not the one of SpawnJS
+            catch (JSException) { return false; }
         }
 
         private static async Task<List<string>?> PathOf(FileSystemDirectoryHandle directory)

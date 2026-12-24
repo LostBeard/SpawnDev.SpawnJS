@@ -204,6 +204,15 @@
         static async asyncThrow(message) { await Promise.resolve(); throw new Error(message); }
         static async asyncReturn(value) { await Promise.resolve(); return value; }
         static throwSync(message) { throw new Error(message); }
+        static throwSyncDOMException(message, name) { throw new DOMException(message, name); }
+        static throwSyncString(message) { throw message; }
+        static throwSyncUndefined() { throw undefined; }
+        // every access throws
+        static throwingProxy() {
+            const refuse = () => { throw new DOMException('no access', 'SecurityError'); };
+            return new Proxy({}, { has: refuse, get: refuse, set: refuse, deleteProperty: refuse });
+        }
+        static callIt(callback) { callback(); }
         // reports how a promise .Net wrote settled, as a plain string
         static promiseOutcome(promise) {
             return Promise.resolve(promise).then(

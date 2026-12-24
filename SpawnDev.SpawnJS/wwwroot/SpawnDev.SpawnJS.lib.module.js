@@ -147,11 +147,29 @@
         static _spawnJSInteropCall(dotnetId, address, length, capacity) {
             // no detachedEventCheck(): _tapeViews checks this instance's heap, and walking every OTHER instance on
             // every call was redundant - each is checked on its own calls and by the 500 ms timer
-            var instance = SpawnJSInterop.getInstace(dotnetId);
-            var call = SpawnJSInterop._tapeReadCall(instance, address, length, dotnetId);
-            var ret = call.target(...call.args);
-            ret = SpawnJSInterop.replaceValue(null, ret, false);
-            return SpawnJSInterop._tapeWriteResult(instance, call.returnType, ret, address, capacity);
+            try {
+                var instance = SpawnJSInterop.getInstace(dotnetId);
+                var call = SpawnJSInterop._tapeReadCall(instance, address, length, dotnetId);
+                var ret = call.target(...call.args);
+                ret = SpawnJSInterop.replaceValue(null, ret, false);
+                return SpawnJSInterop._tapeWriteResult(instance, call.returnType, ret, address, capacity);
+            } catch (ex) {
+                throw SpawnJSInterop._thrown(ex);
+            }
+        }
+        // What a synchronous call throws goes to .Net as it is. .Net makes its own JSException of it, which has the error's text but
+        // not its name. SpawnJSRuntime fetches name and message with _takeError and throws SpawnJS's JSException, as for an awaited call.
+        static _lastError = null;
+        static _thrown(ex) {
+            SpawnJSInterop._lastError = SpawnJSInterop.errorToString(ex);
+            return ex ?? new Error('Unknown error');    // .Net takes a thrown null or undefined for no error at all
+        }
+        // JSImport
+        // string? _takeError();
+        static _takeError() {
+            var error = SpawnJSInterop._lastError;
+            SpawnJSInterop._lastError = null;
+            return error;
         }
         // The result that did not fit behind its frame
         // JSImport
@@ -762,21 +780,29 @@
         // JSImport
         // bool _propertyDelete(double sjsId, string key);
         static propertyDelete(sjsId, key) {
-            var obj = SpawnJSInterop.spawnJSObjectGet(sjsId);
-            if (obj === void 0 || obj === null) throw new Error('obj null or undefined');
-            var { parent, propertyName, shortCircuit } = SpawnJSInterop.pathObjectInfo(obj, key);
-            if (shortCircuit) return true;
-            return delete parent[propertyName];
+            try {
+                var obj = SpawnJSInterop.spawnJSObjectGet(sjsId);
+                if (obj === void 0 || obj === null) throw new Error('obj null or undefined');
+                var { parent, propertyName, shortCircuit } = SpawnJSInterop.pathObjectInfo(obj, key);
+                if (shortCircuit) return true;
+                return delete parent[propertyName];
+            } catch (ex) {
+                throw SpawnJSInterop._thrown(ex);
+            }
         }
         // returns bool if the key is in the target
         // JSImport
         // bool _propertyIn(double sjsId, string key);
         static propertyIn(sjsId, key) {
-            var obj = SpawnJSInterop.spawnJSObjectGet(sjsId);
-            if (obj === void 0 || obj === null) throw new Error('obj null or undefined');
-            var { parent, propertyName, shortCircuit } = SpawnJSInterop.pathObjectInfo(obj, key);
-            if (shortCircuit) return false;
-            return SpawnJSInterop._in(propertyName, parent);
+            try {
+                var obj = SpawnJSInterop.spawnJSObjectGet(sjsId);
+                if (obj === void 0 || obj === null) throw new Error('obj null or undefined');
+                var { parent, propertyName, shortCircuit } = SpawnJSInterop.pathObjectInfo(obj, key);
+                if (shortCircuit) return false;
+                return SpawnJSInterop._in(propertyName, parent);
+            } catch (ex) {
+                throw SpawnJSInterop._thrown(ex);
+            }
         }
         // get a property
         // InteropCall (dispatched through the call tape)

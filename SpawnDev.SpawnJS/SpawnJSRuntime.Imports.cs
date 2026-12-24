@@ -44,6 +44,13 @@ namespace SpawnDev.SpawnJS
         [JSImport("globalThis.SpawnJSInterop._registerInbound")]
         internal static partial void _registerInbound(double dotnetId, double address, int cells);
 
+        /// <summary>
+        /// Name and message of what the synchronous call that just failed threw, in the form
+        /// <see cref="JSObjects.JSException.FromInteropError"/> reads; null when there is nothing.
+        /// </summary>
+        [JSImport("globalThis.SpawnJSInterop._takeError")]
+        internal static partial string? _takeError();
+
         #region _spawnJSInteropCallAsync
         /// <summary>
         /// The async form of <see cref="_spawnJSInteropCall"/>. Javascript reads the frame before it returns; the

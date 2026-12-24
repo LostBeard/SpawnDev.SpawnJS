@@ -9,6 +9,10 @@ All notable changes to SpawnDev.SpawnJS.
   worker, writes under another name and renames the file at the end. A page that ends in the middle leaves no short file under the name, and the next writer can go on with its bytes.
 - **`OPFSRangeReader` reads through its workers in Safari too.** Safari (27 and 26, macOS and iOS) cannot send a file handle to a worker, so every reader fell back to blob slices there, which is right but slower for many small ranges.
   The reader asks the browser once (`structuredClone` of a handle) and gives the workers each file's path when it refuses. A file that another one of a different size has replaced meanwhile fails instead of giving wrong bytes.
+- **A call that is not awaited throws SpawnJS's `JSException` too.** It used to throw .NET's own (`System.Runtime.InteropServices.JavaScript.JSException`), which has no name, while an awaited call threw SpawnJS's. So
+  `catch (JSException e) when (e.Name == "NotFoundError")` caught one kind of call and missed the other. Now both throw the same class, with `Name`, and `Message` without the name; .NET's exception is the `InnerException`, and `ToString()`
+  shows both stacks. **Code that catches .NET's class for such calls has to change.** Javascript that throws `undefined` or `null` counts as an error now ("Unknown error"); .NET took it for success. Exceptions of .NET callbacks still come
+  back as what they were.
 - New: `FileSystemHandle.Move(directory, name)`, `Move(directory)` and `Move(name)`, for files of the origin private file system. The first form is the one that also works in Safari (measured by Lore).
 - Documentation: `ReadableStream.PipeTo` into a file does not go through `FileSystemWritableFileStream.Write`, so 3.0.20's fix for Safari does not reach it. A stream whose chunks are parts of a buffer
   still stores whole buffers there; copy such chunks on the way (measured by Lore: twice the bytes in the file). The body of a small `fetch` came as whole buffers and was right.

@@ -26,11 +26,19 @@ namespace SpawnDev.SpawnJS
         /// <summary>
         /// Check if a property exists at key
         /// </summary>
-        public bool Has(double key) => SpawnJSRuntime._propertyIn(Id, key);
+        public bool Has(double key)
+        {
+            try { return SpawnJSRuntime._propertyIn(Id, key); }
+            catch (System.Runtime.InteropServices.JavaScript.JSException thrown) { throw JSObjects.JSException.FromThrown(thrown); }
+        }
         /// <summary>
         /// Delete the property at key
         /// </summary>
-        public bool Delete(double key) => SpawnJSRuntime._propertyDelete(Id, key);
+        public bool Delete(double key)
+        {
+            try { return SpawnJSRuntime._propertyDelete(Id, key); }
+            catch (System.Runtime.InteropServices.JavaScript.JSException thrown) { throw JSObjects.JSException.FromThrown(thrown); }
+        }
         #region Set
         public void Set<T>(double key, T value) => JS.InteropCall<double, double, T, VoidType>(InteropMethod.PropertySet, Id, key, value);
         #endregion
