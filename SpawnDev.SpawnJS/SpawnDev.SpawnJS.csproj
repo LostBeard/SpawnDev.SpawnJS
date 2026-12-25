@@ -7,7 +7,7 @@
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>True</AllowUnsafeBlocks>
 		<Version>3.0.22</Version>
-		<PackageReleaseNotes>v3.0.18 - Fix: callable objects whose prototype was replaced (the tokenizers, models and pipelines of Transformers.js) can be read, returned and called. OPFSRangeReader: reads into shared memory on request, more than twice as fast for large ranges. Full history: CHANGELOG.md</PackageReleaseNotes>
+		<PackageReleaseNotes>v3.0.23 - Fix: FileSystemHandle.Move(directory) works in Safari. New in 3.0.22: OPFSFile, a file that is read and written in place in every browser. Full history: CHANGELOG.md</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>
