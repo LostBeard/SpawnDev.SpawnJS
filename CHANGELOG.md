@@ -4,6 +4,8 @@ All notable changes to SpawnDev.SpawnJS.
 
 ## SpawnDev.SpawnJS 3.0.23 - unreleased
 
+- **Added: `Sha256Worker` (Toolbox), a SHA-256 that goes on part by part in a worker of its own,** for files that are too large for `crypto.subtle.digest`, which wants everything at once. The bytes stay in
+  Javascript; its state (at most 104 bytes) can be kept, to go on later or in another page. About 220 MB/s on a PC of 2013. When it cannot run it throws, which means "not checked" and never "damaged".
 - **Fixed: `FileSystemHandle.Move(directory)` failed in Safari** ("Not enough arguments"), which knows only the form with a directory and a name. The entry's name is handed over now. `Move(name)`
   still needs Chrome or Firefox: use `Move(directory, name)`.
 
