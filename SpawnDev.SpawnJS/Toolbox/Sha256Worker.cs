@@ -4,7 +4,7 @@ namespace SpawnDev.SpawnJS.Toolbox
 {
     /// <summary>
     /// A SHA-256 that goes on part by part, in a worker of its own: for a file that is too large to be in memory at once, which is what <c>crypto.subtle.digest</c> wants. The bytes stay in Javascript, and the thread
-    /// that calls does not hash. 230 MB/s on a PC of 2013 (i7-4770, Chrome).
+    /// that calls does not hash. About 220 MB/s on a PC of 2013 (i7-4770, Chrome).
     /// <para>What fails here says nothing about the bytes: <see cref="NotSupportedException"/> (there can be no worker) and <see cref="IOException"/> (it has ended) mean "not checked", never "damaged". After either, every
     /// call fails.</para>
     /// </summary>
