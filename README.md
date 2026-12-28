@@ -51,7 +51,7 @@ The one exception: `JSHost.DotnetInstance` is handed to `SpawnJSInterop._registe
 
 **Trim-friendly.** The package embeds `ILLink.Descriptors.xml`, and its source generator writes a codec for each POCO you send or read, so the trimmer sees every member used. In one test app, a trimmed publish dropped from ~30 MB to ~9 MB and the suite still passed. BlazorJS's JSON-serialization interop is not trim-friendly this way.
 
-**Headless.** SpawnDev.ILGPU runs its GPU-compute suite on SpawnJS in a .NET WASM console app under Node, driving real WebGPU through [`@kmamal/gpu`](https://www.npmjs.com/package/@kmamal/gpu) (prebuilt Dawn). Same ILGPU source on both interop layers.
+**Headless.** SpawnDev.ILGPU runs its GPU-compute suite on SpawnJS in a .NET WASM console app under Node, driving real WebGPU through [`webgpu`](https://www.npmjs.com/package/webgpu) (prebuilt Dawn). Same ILGPU source on both interop layers.
 
 ## Install
 
