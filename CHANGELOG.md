@@ -2,6 +2,10 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
+## SpawnDev.SpawnJS (unreleased)
+
+- `OPFSRangeReader` on blob slices (a shared worker, a page without workers) asks all files of a read at once whether they have changed, not one after another: about a tenth less time for 40 ranges of 0.45 MB (measured in plain Javascript).
+
 ## SpawnDev.SpawnJS.Blazor 3.0.23 - 2026-12-27
 
 - **Built on SpawnDev.SpawnJS 3.0.23; no change of its own.**

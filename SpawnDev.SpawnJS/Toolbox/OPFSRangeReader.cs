@@ -521,8 +521,12 @@ namespace SpawnDev.SpawnJS.Toolbox
                 while (f + 1 < _handles.Count && _starts[f + 1] <= at) f++;          // past files of no bytes
                 for (; f < _handles.Count && _starts[f] < end; f++) if (_starts[f + 1] > _starts[f]) touched.Add(f);
             }
-            foreach (int f in touched)
+            // all at once: one after another, 40 files took 4.1 ms instead of 1.1 beside 24 ms for the slices (Chrome, 2026-12-28)
+            await Task.WhenAll(touched.Select(ThrowIfFileChanged));
+
+            async Task ThrowIfFileChanged(int f)
             {
+                ObjectDisposedException.ThrowIf(_disposed, this);
                 using var now = await _handles[f].GetFile();
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 if (now.Size != _starts[f + 1] - _starts[f] || now.LastModified != _modified[f]) throw new IOException($"File {f} of this reader ({now.Name}) has changed since the reader was opened");
