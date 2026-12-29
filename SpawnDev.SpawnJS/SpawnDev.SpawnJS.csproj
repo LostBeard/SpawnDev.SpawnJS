@@ -6,8 +6,8 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>True</AllowUnsafeBlocks>
-		<Version>3.0.23</Version>
-		<PackageReleaseNotes>v3.0.23 - Fix: FileSystemHandle.Move(directory) works in Safari. New in 3.0.22: OPFSFile, a file that is read and written in place in every browser. Full history: CHANGELOG.md</PackageReleaseNotes>
+		<Version>3.0.24</Version>
+		<PackageReleaseNotes>v3.0.24 - New: a page can lend its reading workers to a shared worker (OPFSRangeReader.LendWorkersAsync). Full history: CHANGELOG.md</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

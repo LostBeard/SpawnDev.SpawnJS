@@ -2,9 +2,13 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
-## SpawnDev.SpawnJS (unreleased)
+## SpawnDev.SpawnJS.Blazor 3.0.24 - 2026-12-29
 
-- **New: a page can lend its reading workers to a shared worker,** which can have none of its own: `OPFSRangeReader.LendWorkersAsync()` in the page, `OPFSRangeReader.BorrowWorkers(port, lock)` in the shared worker. Its readers, also open ones, use them then instead of blob slices. When the page is closed they go on with the next page's workers or with slices, and no read fails. Best on a page that is not cross-origin isolated: in Chrome 40 ranges of 0.45 MB came through a port in about 3 ms, against 21 with slices; isolated it took 12 (measured in plain Javascript).
+- **Built on SpawnDev.SpawnJS 3.0.24; no change of its own.**
+
+## SpawnDev.SpawnJS 3.0.24 - 2026-12-29
+
+- **New: a page can lend its reading workers to a shared worker,** which can have none of its own: `OPFSRangeReader.LendWorkersAsync()` in the page, `OPFSRangeReader.BorrowWorkers(port, lock)` in the shared worker. Its readers, also open ones, use them then instead of blob slices. When the page is closed they go on with the next page's workers or with slices, and no read fails. In Chrome, 40 ranges of 0.45 MB took a shared worker 6 to 7 ms this way, against 23 to 25 with slices. On a cross-origin isolated page the gain is much smaller (about 20 ms).
 - `OPFSRangeReader` on blob slices (a shared worker, a page without workers) asks all files of a read at once whether they have changed, not one after another: about a tenth less time for 40 ranges of 0.45 MB (measured in plain Javascript).
 
 ## SpawnDev.SpawnJS.Blazor 3.0.23 - 2026-12-27
