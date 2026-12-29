@@ -337,6 +337,74 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                 });
             });
 
+            await testAsync("OPFSRangeReader reads with the workers that a page lends, and goes on when the page is gone", async () =>
+            {
+                OPFSRangeReader.OwnWorkersEnabled = false;      // as in a shared worker
+                try
+                {
+                    await WithFiles(new[] { 5000, 0, 6000, 7000 }, async (_, files, all) =>
+                    {
+                        using var reader = await OPFSRangeReader.Open(files);
+                        long[] offsets = { 17000, 4990, 0, 11500, 9 };
+                        await Check(reader, all, offsets, null, 900, "nobody lends any");
+                        if (reader.UsesSyncAccess) throw new Exception("sync handles without a worker");
+
+                        async Task<OPFSLentWorkers> Lend()
+                        {
+                            var lent = await OPFSRangeReader.LendWorkersAsync() ?? throw new Exception("this browser lends no workers");
+                            OPFSRangeReader.BorrowWorkers(lent.Port.JSRefCopy<MessagePort>(), lent.Lock);
+                            return lent;
+                        }
+                        async Task Until(Func<bool> done, string what) { for (int i = 0; !done(); i++) { if (i == 200) throw new Exception($"not after 2 s: {what}"); await Task.Delay(10); } }
+                        async Task IsLocked(bool expected, string what)
+                        {
+                            for (int i = 0; ; i++)
+                            {
+                                bool locked = false;
+                                try { using var w = await files[0].CreateWritable(); await w.Abort(); } catch { locked = true; }
+                                if (locked == expected) return;
+                                if (i == 40) throw new Exception($"{what}: the file is {(locked ? "locked" : "not locked")}");
+                                await Task.Delay(50);
+                            }
+                        }
+
+                        var first = await Lend();
+                        var second = await Lend();
+                        if (!reader.UsesSyncAccess) throw new Exception("the reader that was open does not see the lent workers");
+                        if (reader.CanShare) throw new Exception("shared memory through a port");
+                        await Check(reader, all, offsets, null, 900, "lent workers");
+                        await IsLocked(true, "read by lent workers");       // so it was a sync handle that read it
+                        // the page goes while reads are running
+                        var running = new List<Task>();
+                        for (int k = 0; k < 20; k++) running.Add(Check(reader, all, offsets, null, 800 + k, $"read {k} while the first page goes"));
+                        first.Dispose();
+                        await Task.WhenAll(running);
+                        await Until(() => { return reader.UsesSyncAccess; }, "the second page's workers");
+                        await Check(reader, all, offsets, null, 900, "the second page's workers");
+                        await IsLocked(true, "read by the second page's workers");
+                        second.Dispose();
+                        await Until(() => !reader.UsesSyncAccess, "no page is left");
+                        await Check(reader, all, offsets, null, 900, "slices again");
+                        await IsLocked(false, "no page is left");
+                        using var third = await Lend();
+                        await Check(reader, all, offsets, null, 900, "a page that came later");
+                        await IsLocked(true, "read by the third page's workers");
+                        // a page that only seems to be gone gives the files back
+                        var patience = OPFSRangeReader.LenderPatience;
+                        OPFSRangeReader.LenderPatience = TimeSpan.Zero;
+                        try { await Check(reader, all, offsets, null, 900, "no patience with the page"); }
+                        finally { OPFSRangeReader.LenderPatience = patience; }
+                        if (reader.UsesSyncAccess) throw new Exception("a page that did not answer in time is still used");
+                        await IsLocked(false, "given up");
+                        using var fourth = await Lend();
+                        await Check(reader, all, offsets, null, 900, "a fourth page");
+                        reader.Dispose();
+                        await IsLocked(false, "disposed");
+                    });
+                }
+                finally { OPFSRangeReader.OwnWorkersEnabled = true; }
+            });
+
             await testAsync("OPFSRangeReader falls back to slices when a writer holds a file, and Dispose releases its locks", async () =>
             {
                 await WithFiles(new[] { 5000, 5000 }, async (_, files, all) =>

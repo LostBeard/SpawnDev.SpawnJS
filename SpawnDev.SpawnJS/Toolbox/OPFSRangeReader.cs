@@ -10,7 +10,8 @@ namespace SpawnDev.SpawnJS.Toolbox
     /// Files in the system's cache, one worker: 3 to 11 us for a 72-byte row in Chrome (two machines), against 0.2 to 1 ms for <c>blob.slice().arrayBuffer()</c>.
     /// Files on a cold SATA SSD: 0.25 ms a row for each worker (11.8 GB in 88 files).<br/>
     /// In a private window, where Chrome keeps OPFS in memory, a row costs ~100 us. When sync handles are not possible (not supported, a file locked by
-    /// a writer, workers blocked) the reader uses blob slices from then on; the results are the same.
+    /// a writer, workers blocked) the reader uses blob slices from then on; the results are the same.<br/>
+    /// A shared worker can have no workers of its own. A page can lend it some: <see cref="LendWorkersAsync"/>, <see cref="BorrowWorkers"/>.
     /// </summary>
     /// <remarks>
     /// While a file's sync handle is open the file is locked against writers: creating a writable stream on it or removing it fails until this
@@ -20,7 +21,7 @@ namespace SpawnDev.SpawnJS.Toolbox
     {
         // Every worker runs this script. The page talks to the first one only:
         // [ 'open', reader, files, starts, workers, alone, modified ], [ 'read', reader, id, offsets, counts (one number or an Int32Array), shared ], [ 'close', reader ],
-        // [ 'kid', port ]; answers { id, bytes, error }. starts: the first byte of each file, then the total length.
+        // [ 'kid', port ], [ 'lend', port ] (what comes through that port is served like what comes from the page), [ 'end' ] (closes every reader); answers { id, bytes, error }. starts: the first byte of each file, then the total length.
         // files: their handles, or their paths, each an array of names from the root of the page's file system, where the browser does not send handles to a worker.
         // modified: when each file was changed last, as the reader saw it.
         // The first worker splits a read over the others, through their ports, and puts the bytes in the caller's order. A sync handle reads one
@@ -193,6 +194,14 @@ namespace SpawnDev.SpawnJS.Toolbox
                 await readParts(r, files, ats, counts, to, out);
                 return out;
             };
+            const close = key => {
+                for (const kid of kids) tell(kid, ['close', key]);
+                const r = readers.get(key);
+                if (!r) return;
+                r.closed = true;
+                readers.delete(key);
+                for (const h of r.handles) if (h) h.then(o => o.close(), () => { });
+            };
             const serve = answerTo => async ({ data }) => {
                 const [op, key, a, b, c, d, e, g] = data;
                 if (op === 'hub') {
@@ -207,6 +216,7 @@ namespace SpawnDev.SpawnJS.Toolbox
                     key.onmessageerror = lost;
                     return;
                 }
+                if (op === 'lend') { key.onmessage = serve(key); return; }
                 if (op === 'kid') {
                     const kid = { port: key, sent: 0, log: new Map() };
                     kids.push(kid);
@@ -224,15 +234,9 @@ namespace SpawnDev.SpawnJS.Toolbox
                     for (const kid of kids) tell(kid, data);
                     return;
                 }
+                if (op === 'close') { close(key); return; }
+                if (op === 'end') { for (const each of [...readers.keys()]) close(each); return; }
                 const r = readers.get(key);
-                if (op === 'close') {
-                    for (const kid of kids) tell(kid, data);
-                    if (!r) return;
-                    r.closed = true;
-                    readers.delete(key);
-                    for (const h of r.handles) if (h) h.then(o => o.close(), () => { });
-                    return;
-                }
                 if (op === 'into' || op === 'parts') {      // for the first worker
                     let answer = { id: a, unknown: true };
                     if (r) {
@@ -262,6 +266,19 @@ namespace SpawnDev.SpawnJS.Toolbox
         private static bool s_workerFailed;
         private static int s_ids;
         private static readonly Dictionary<int, TaskCompletionSource<Uint8Array>> s_pending = new();
+        // the workers that pages lend to this scope, the first one is used
+        private static readonly List<Lender> s_lenders = new();
+        private static bool? s_hasWorkers;
+        private static bool OwnWorkers => OwnWorkersEnabled && !s_workerFailed && (s_hasWorkers ??= SpawnJSRuntime.Instance!.Has("Worker"));
+
+        private sealed class Lender(MessagePort port)
+        {
+            public MessagePort Port => port;
+            public HashSet<int> Reads { get; } = new();
+            public bool Gone { get; set; }
+        }
+
+        private sealed class LenderGoneException() : IOException("The page that lent its workers is gone");
 
         private readonly int _key = ++s_ids;
         private readonly HashSet<int> _reads = new();
@@ -270,15 +287,18 @@ namespace SpawnDev.SpawnJS.Toolbox
         private readonly long[] _starts;
         private readonly long[] _modified;     // when each file was changed last, in ms
         private readonly int _workers = WorkerCount;
-        private bool _openedInWorker, _disposed;
+        private bool _disposed, _sync;
+        private IMessagePort? _openedIn, _openingIn;    // the first worker, or the port of a page that lends its workers
         private Task? _opening;
 
         /// <summary>The bytes of all files together.</summary>
         public long Length => _starts[^1];
-        /// <summary>True until this reader had to fall back to blob slices.</summary>
-        public bool UsesSyncAccess { get; private set; }
+        /// <summary>True until this reader had to fall back to blob slices. In a scope without workers of its own (a shared worker): while a page lends it some (<see cref="BorrowWorkers"/>).</summary>
+        public bool UsesSyncAccess => _sync && (OwnWorkers || s_lenders.Count > 0);
         /// <summary>False: readers opened from now on use blob slices only (to compare, or for tests).</summary>
         public static bool SyncAccessEnabled { get; set; } = true;
+        /// <summary>False: this scope has no workers of its own, as in a shared worker (to compare, or for tests).</summary>
+        public static bool OwnWorkersEnabled { get; set; } = true;
         /// <summary>
         /// False: readers opened from now on open every file for themselves alone, as browsers do that have no read-only handles: a file is then read by
         /// one worker (to compare, or for tests).
@@ -298,7 +318,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         /// Whether <c>shared</c> reads get shared memory here: the browser offers <see cref="SharedArrayBuffer"/> (it does on a cross-origin isolated page) and
         /// this reader is on sync handles.
         /// </summary>
-        public bool CanShare => UsesSyncAccess && _sharedMemory;
+        public bool CanShare => UsesSyncAccess && _sharedMemory && OwnWorkers;
         private readonly bool _sharedMemory = SharedArrayBuffer.Supported;
         private readonly bool _alone = !ReadOnlyHandlesEnabled;
         /// <summary>
@@ -315,7 +335,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         private OPFSRangeReader(List<FileSystemFileHandle> handles, Blob blob, long[] starts, long[] modified)
         {
             _handles = handles; _blob = blob; _starts = starts; _modified = modified;
-            UsesSyncAccess = SyncAccessEnabled && !s_workerFailed && SpawnJSRuntime.Instance!.Has("Worker");
+            _sync = SyncAccessEnabled;
         }
 
         /// <summary>Opens a reader over one file.</summary>
@@ -451,13 +471,14 @@ namespace SpawnDev.SpawnJS.Toolbox
             }
             if (total > int.MaxValue) throw new ArgumentException($"{total} bytes in one call; the most is {int.MaxValue}", nameof(offsets));
             if (total == 0) return new Uint8Array(0);
-            if (UsesSyncAccess)
+            while (UsesSyncAccess)
             {
-                try { return await ReadInWorkerAsync(offsets, counts, each, !shared || !_sharedMemory ? false : into != null ? into : true); }
+                try { return await ReadInWorkerAsync(offsets, counts, each, !shared || !CanShare ? false : into != null ? into : true); }
+                catch (LenderGoneException) when (!_disposed) { }       // another page's workers, or slices until one comes
                 catch (Exception) when (!_disposed)
                 {
                     // from now on slices, which check every range's size again; the worker gives its handles (and locks) back
-                    UsesSyncAccess = false;
+                    _sync = false;
                     CloseInWorker();
                 }
             }
@@ -466,21 +487,30 @@ namespace SpawnDev.SpawnJS.Toolbox
 
         private async Task<Uint8Array> ReadInWorkerAsync(long[] offsets, int[]? counts, int each, object shared)
         {
-            var worker = GetWorkers(_workers);
-            if (!_openedInWorker) await (_opening ??= OpenInWorkerAsync(worker));     // done at once where handles can be sent
+            var lender = OwnWorkers ? null : s_lenders.Count > 0 ? s_lenders[0] : throw new LenderGoneException();
+            IMessagePort worker = lender != null ? lender.Port : GetWorkers(_workers);
+            if (_openedIn != worker)
+            {
+                if (_openingIn != worker) { _openingIn = worker; _opening = OpenInWorkerAsync(worker); }
+                await _opening!;     // done at once where handles can be sent
+            }
             ObjectDisposedException.ThrowIf(_disposed, this);
+            if (lender is { Gone: true }) throw new LenderGoneException();
             int id = ++s_ids;
             var done = new TaskCompletionSource<Uint8Array>();
             s_pending[id] = done;
             _reads.Add(id);
+            lender?.Reads.Add(id);
             try
             {
                 using var at = new Float64Array(System.Array.ConvertAll(offsets, o => (double)o)); // exact below 2^53
                 using var sizes = counts == null ? null : new Int32Array(counts);
                 worker.PostMessage(new object[] { "read", _key, id, at, sizes == null ? each : sizes, shared });
-                return await done.Task;
+                if (lender == null) return await done.Task;
+                try { return await done.Task.WaitAsync(LenderPatience); }
+                catch (TimeoutException) { Lost(lender); throw new LenderGoneException(); }
             }
-            finally { s_pending.Remove(id); _reads.Remove(id); }
+            finally { s_pending.Remove(id); _reads.Remove(id); lender?.Reads.Remove(id); }
         }
 
         private async Task<Uint8Array> ReadSlicesAsync(long[] offsets, int[]? counts, int each, int total)
@@ -521,8 +551,12 @@ namespace SpawnDev.SpawnJS.Toolbox
                 while (f + 1 < _handles.Count && _starts[f + 1] <= at) f++;          // past files of no bytes
                 for (; f < _handles.Count && _starts[f] < end; f++) if (_starts[f + 1] > _starts[f]) touched.Add(f);
             }
-            foreach (int f in touched)
+            // all at once: one after another, 40 files took 4.1 ms instead of 1.1 beside 24 ms for the slices (Chrome, 2026-12-28)
+            await Task.WhenAll(touched.Select(ThrowIfFileChanged));
+
+            async Task ThrowIfFileChanged(int f)
             {
+                ObjectDisposedException.ThrowIf(_disposed, this);
                 using var now = await _handles[f].GetFile();
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 if (now.Size != _starts[f + 1] - _starts[f] || now.LastModified != _modified[f]) throw new IOException($"File {f} of this reader ({now.Name}) has changed since the reader was opened");
@@ -552,16 +586,79 @@ namespace SpawnDev.SpawnJS.Toolbox
                 {
                     var worker = s_workers[i];
                     worker.OnError += OnWorkerError;
-                    if (i == 0) { worker.OnMessage += OnWorkerMessage; continue; }
-                    using var channel = new MessageChannel();
-                    using var hub = channel.Port1;
-                    using var kid = channel.Port2;
-                    worker.PostMessage(new object[] { "hub", hub }, new object[] { hub });
-                    s_workers[0].PostMessage(new object[] { "kid", kid }, new object[] { kid });
+                    if (i == 0) worker.OnMessage += OnWorkerMessage; else Connect(s_workers[0], worker);
                 }
                 return s_workers[0];
             }
             catch { StopWorkers(); throw; }
+        }
+
+        private static void Connect(Worker first, Worker other)
+        {
+            using var channel = new MessageChannel();
+            using var hub = channel.Port1;
+            using var kid = channel.Port2;
+            other.PostMessage(new object[] { "hub", hub }, new object[] { hub });
+            first.PostMessage(new object[] { "kid", kid }, new object[] { kid });
+        }
+
+        /// <summary>How long a read by lent workers may take. After that the page counts as gone, and the read is done another way.</summary>
+        public static TimeSpan LenderPatience { get; set; } = TimeSpan.FromSeconds(10);
+
+        /// <summary>
+        /// Starts <see cref="WorkerCount"/> workers that read for another scope of this origin which can have none, a shared worker. Send it <see cref="OPFSLentWorkers.Port"/> and <see cref="OPFSLentWorkers.Lock"/>, for <see cref="BorrowWorkers"/>.<br/>
+        /// 40 ranges of 0.45 MB in the system's cache, Chrome: 6 ms, against 21 with blob slices. On a cross-origin isolated page 15 ms: there the bytes are copied on their way to a shared worker.
+        /// </summary>
+        /// <returns>They read until it is disposed or the page is closed. Null: this scope can have no workers, or the browser has no Web Locks, by which the other side notices that the page is gone.</returns>
+        public static async Task<OPFSLentWorkers?> LendWorkersAsync()
+        {
+            var JS = SpawnJSRuntime.Instance!;
+            if (!SyncAccessEnabled || s_workerFailed || !JS.Has("Worker") || !JS.Has("navigator.locks")) return null;
+            var workers = QuickWorker.CreateWorkersFromJS(WorkerScript, WorkerCount);
+            for (int i = 1; i < workers.Count; i++) Connect(workers[0], workers[i]);
+            using var channel = new MessageChannel();
+            using var theirs = channel.Port1;
+            workers[0].PostMessage(new object[] { "lend", theirs }, new object[] { theirs });
+            var lent = new OPFSLentWorkers(workers, channel.Port2);
+            try { await lent.HoldAsync(); return lent; }
+            catch { lent.Dispose(); throw; }
+        }
+
+        /// <summary>
+        /// Readers of this scope use these workers when the scope has none of its own, those that are open already too. When the page is gone they go on with the workers of the next page that lent some, or with blob slices until one does; no read fails.
+        /// </summary>
+        /// <param name="port"><see cref="OPFSLentWorkers.Port"/>. It is kept.</param>
+        /// <param name="lockName"><see cref="OPFSLentWorkers.Lock"/>.</param>
+        public static void BorrowWorkers(MessagePort port, string lockName)
+        {
+            var lender = new Lender(port);
+            port.OnMessage += OnWorkerMessage;
+            port.Start();
+            s_lenders.Add(lender);
+            _ = WatchAsync();
+
+            // the page holds this lock as long as it lives
+            async Task WatchAsync()
+            {
+                try
+                {
+                    using var locks = SpawnJSRuntime.Instance!.Get<LockManager>("navigator.locks");
+                    await locks.Request(lockName, () => { Lost(lender); return Task.CompletedTask; });
+                }
+                catch (Exception) { Lost(lender); }        // nobody would notice when the page is gone
+            }
+        }
+
+        private static void Lost(Lender lender)
+        {
+            if (lender.Gone) return;
+            lender.Gone = true;
+            s_lenders.Remove(lender);
+            foreach (int id in new List<int>(lender.Reads)) if (s_pending.TryGetValue(id, out var done)) done.TrySetException(new LenderGoneException());
+            lender.Port.PostMessage(new object[] { "end" });       // it may only be slow, and would keep the files locked
+            lender.Port.OnMessage -= OnWorkerMessage;
+            lender.Port.Close();
+            lender.Port.Dispose();
         }
 
         private static void StopWorkers()
@@ -595,14 +692,14 @@ namespace SpawnDev.SpawnJS.Toolbox
             catch (JSException) { return false; }
         }
 
-        private async Task OpenInWorkerAsync(Worker worker)
+        private async Task OpenInWorkerAsync(IMessagePort worker)
         {
             using var starts = new Float64Array(System.Array.ConvertAll(_starts, o => (double)o));
             using var modified = new Float64Array(System.Array.ConvertAll(_modified, o => (double)o));
             if (SendHandles ??= CanSend(_handles[0]))
             {
                 worker.PostMessage(new object[] { "open", _key, _handles.ToArray(), starts, _workers, _alone, modified });
-                _openedInWorker = true;
+                _openedIn = worker;
                 return;
             }
             using var navigator = SpawnJSRuntime.Instance!.Get<Navigator>("navigator");
@@ -615,16 +712,20 @@ namespace SpawnDev.SpawnJS.Toolbox
                 paths[i] = (await root.Resolve(_handles[i]))?.ToArray() ?? throw new NotSupportedException("A file outside the page's own file system has no path to open it by");
             }
             ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!Lives(worker)) throw new LenderGoneException();      // gone while the paths were looked up
             worker.PostMessage(new object[] { "open", _key, paths, starts, _workers, _alone, modified });
-            _openedInWorker = true;
+            _openedIn = worker;
         }
+
+        private static bool Lives(IMessagePort worker) => (s_workers.Count > 0 && s_workers[0] == worker) || s_lenders.Exists(l => l.Port == worker);
 
         private void CloseInWorker()
         {
             _opening = null;
-            if (!_openedInWorker) return;
-            _openedInWorker = false;
-            if (s_workers.Count > 0) s_workers[0].PostMessage(new object[] { "close", _key });
+            _openingIn = null;
+            if (_openedIn is not { } worker) return;
+            _openedIn = null;
+            if (Lives(worker)) worker.PostMessage(new object[] { "close", _key });
         }
 
         /// <summary>Closes the files (their locks go shortly after). Reads still running throw <see cref="ObjectDisposedException"/>.</summary>
