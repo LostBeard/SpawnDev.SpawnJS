@@ -389,6 +389,15 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                         using var third = await Lend();
                         await Check(reader, all, offsets, null, 900, "a page that came later");
                         await IsLocked(true, "read by the third page's workers");
+                        // a page that only seems to be gone gives the files back
+                        var patience = OPFSRangeReader.LenderPatience;
+                        OPFSRangeReader.LenderPatience = TimeSpan.Zero;
+                        try { await Check(reader, all, offsets, null, 900, "no patience with the page"); }
+                        finally { OPFSRangeReader.LenderPatience = patience; }
+                        if (reader.UsesSyncAccess) throw new Exception("a page that did not answer in time is still used");
+                        await IsLocked(false, "given up");
+                        using var fourth = await Lend();
+                        await Check(reader, all, offsets, null, 900, "a fourth page");
                         reader.Dispose();
                         await IsLocked(false, "disposed");
                     });

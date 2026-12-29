@@ -21,7 +21,7 @@ namespace SpawnDev.SpawnJS.Toolbox
     {
         // Every worker runs this script. The page talks to the first one only:
         // [ 'open', reader, files, starts, workers, alone, modified ], [ 'read', reader, id, offsets, counts (one number or an Int32Array), shared ], [ 'close', reader ],
-        // [ 'kid', port ], [ 'lend', port ] (what comes through that port is served like what comes from the page); answers { id, bytes, error }. starts: the first byte of each file, then the total length.
+        // [ 'kid', port ], [ 'lend', port ] (what comes through that port is served like what comes from the page), [ 'end' ] (closes every reader); answers { id, bytes, error }. starts: the first byte of each file, then the total length.
         // files: their handles, or their paths, each an array of names from the root of the page's file system, where the browser does not send handles to a worker.
         // modified: when each file was changed last, as the reader saw it.
         // The first worker splits a read over the others, through their ports, and puts the bytes in the caller's order. A sync handle reads one
@@ -194,6 +194,14 @@ namespace SpawnDev.SpawnJS.Toolbox
                 await readParts(r, files, ats, counts, to, out);
                 return out;
             };
+            const close = key => {
+                for (const kid of kids) tell(kid, ['close', key]);
+                const r = readers.get(key);
+                if (!r) return;
+                r.closed = true;
+                readers.delete(key);
+                for (const h of r.handles) if (h) h.then(o => o.close(), () => { });
+            };
             const serve = answerTo => async ({ data }) => {
                 const [op, key, a, b, c, d, e, g] = data;
                 if (op === 'hub') {
@@ -226,15 +234,9 @@ namespace SpawnDev.SpawnJS.Toolbox
                     for (const kid of kids) tell(kid, data);
                     return;
                 }
+                if (op === 'close') { close(key); return; }
+                if (op === 'end') { for (const each of [...readers.keys()]) close(each); return; }
                 const r = readers.get(key);
-                if (op === 'close') {
-                    for (const kid of kids) tell(kid, data);
-                    if (!r) return;
-                    r.closed = true;
-                    readers.delete(key);
-                    for (const h of r.handles) if (h) h.then(o => o.close(), () => { });
-                    return;
-                }
                 if (op === 'into' || op === 'parts') {      // for the first worker
                     let answer = { id: a, unknown: true };
                     if (r) {
@@ -601,7 +603,7 @@ namespace SpawnDev.SpawnJS.Toolbox
         }
 
         /// <summary>How long a read by lent workers may take. After that the page counts as gone, and the read is done another way.</summary>
-        internal static TimeSpan LenderPatience { get; set; } = TimeSpan.FromSeconds(10);
+        public static TimeSpan LenderPatience { get; set; } = TimeSpan.FromSeconds(10);
 
         /// <summary>
         /// Starts <see cref="WorkerCount"/> workers that read for another scope of this origin which can have none, a shared worker. Send it <see cref="OPFSLentWorkers.Port"/> and <see cref="OPFSLentWorkers.Lock"/>, for <see cref="BorrowWorkers"/>.<br/>
@@ -653,6 +655,7 @@ namespace SpawnDev.SpawnJS.Toolbox
             lender.Gone = true;
             s_lenders.Remove(lender);
             foreach (int id in new List<int>(lender.Reads)) if (s_pending.TryGetValue(id, out var done)) done.TrySetException(new LenderGoneException());
+            lender.Port.PostMessage(new object[] { "end" });       // it may only be slow, and would keep the files locked
             lender.Port.OnMessage -= OnWorkerMessage;
             lender.Port.Close();
             lender.Port.Dispose();
