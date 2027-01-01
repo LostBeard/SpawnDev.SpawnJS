@@ -291,6 +291,16 @@ namespace SpawnDev.SpawnJS
                     break;
             }
             AppBaseUri = SpawnJSInterop.Call<SpawnJSObjectReference, string>("appBaseUri", DotnetInstance) ?? "";
+            StepsByMessage = true;
+        }
+        /// <summary>
+        /// Whether .NET goes on with queued work (each <c>Task.Run</c>, each queued continuation) by a message to itself instead of a page timer. On by default in browsers. With timers, work that waits for itself
+        /// loses 4 ms a step, and in a hidden page Safari and Firefox allow about one step a second. <c>Task.Delay</c> and timers with a delay are not touched: a hidden page still gets those once a second only.
+        /// </summary>
+        public bool StepsByMessage
+        {
+            get => SpawnJSInterop.Call<SpawnJSObjectReference, bool>("stepsByMessage", DotnetInstance);
+            set => SpawnJSInterop.Call<SpawnJSObjectReference, bool, bool>("stepsByMessage", DotnetInstance, value);
         }
         /// <summary>
         /// The last reported size of the .Net heap

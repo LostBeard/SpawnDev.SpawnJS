@@ -1473,6 +1473,51 @@
             };
         }
 
+        // .NET's thread pool on one thread goes on with a page timer: each Task.Run and each queued continuation is a
+        // setTimeout(step, 0). A browser makes those wait 4 ms when they follow each other, and a hidden page gets about
+        // one a second in Safari and Firefox: a download of 6.7 s was not done after 120 s there (Seven, 2027-01-01).
+        // A message to ourselves has neither limit. So what the runtime wants to do at once goes over a MessageChannel; what
+        // has a delay stays a timer. Only this runtime's own calls: it looks the function up on its Module each time, and
+        // the page's setTimeout is left alone.
+        // on: true or false switches it; otherwise only the state is returned. Not outside of browsers: an open port would
+        // keep Node from ending.
+        static #steps = new WeakMap();
+        static stepsByMessage(dotnet, on) {
+            var module = dotnet?.Module;
+            if (!module) return false;
+            var steps = SpawnJSInterop.#steps.get(module);
+            if (on === true && !steps) {
+                var timer = module.safeSetTimeout;
+                if (typeof timer !== 'function' || typeof MessageChannel !== 'function' || typeof EventTarget !== 'function' || !(globalThis instanceof EventTarget)) return false;
+                var channel = new MessageChannel(), waiting = [];
+                channel.port1.onmessage = () => {
+                    var step = waiting.shift();
+                    module.runtimeKeepalivePop?.();
+                    // as the runtime's callUserCallback: these two are how it ends and how it leaves a stack, not errors
+                    try { step(); module.maybeExit?.(); }
+                    catch (e) { if (e !== 'unwind' && e?.name !== 'ExitStatus') throw e; }
+                };
+                steps = { timer, channel };
+                SpawnJSInterop.#steps.set(module, steps);
+                module.safeSetTimeout = (step, delay) => {
+                    if (delay > 0 || SpawnJSInterop.#steps.get(module) !== steps) return timer(step, delay);
+                    module.runtimeKeepalivePush?.();    // as the runtime's own function: it must not end while a step waits
+                    waiting.push(step);
+                    channel.port2.postMessage(0);
+                    // No timer has this number, so clearTimeout does nothing with it. The runtime only cancels the tick of its
+                    // timers, and one tick too many finds nothing that is due.
+                    return -1;
+                };
+            }
+            else if (on === false && steps) {
+                // (the port stays open: steps that were sent still arrive)
+                SpawnJSInterop.#steps.delete(module);
+                module.safeSetTimeout = steps.timer;
+                steps = null;
+            }
+            return !!steps;
+        }
+
         // The URL this app was LOADED from - the origin of its own main.* / _framework, NOT the host
         // page's document.baseURI. Under a CDN load the page and the app live at different URLs, and every
         // worker entry (main.classic.js / main.module.js / _framework/*) must resolve against the APP's

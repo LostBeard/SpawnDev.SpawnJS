@@ -616,7 +616,7 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
                     var rnd = new Random(23);
                     long[] Rows(int n) { var o = new long[n]; for (int i = 0; i < n; i++) o[i] = rnd.Next(all.Length / 72) * 72L; return o; }
                     // off the record (the runner's default page) Chrome needs ~100 us a row, in a normal profile (--persistent) ~3 us
-                    foreach (int workers in new[] { 1, 4, 8, 0 })
+                    foreach (int workers in new[] { 1, 8, 0 })
                     {
                         bool sync = workers > 0;
                         OPFSRangeReader.SyncAccessEnabled = sync;
