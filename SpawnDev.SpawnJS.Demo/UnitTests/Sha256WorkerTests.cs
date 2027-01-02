@@ -26,6 +26,32 @@ namespace SpawnDev.SpawnJS.Demo.UnitTests
             var random = new Random(256);
             var all = new byte[1_200_000]; random.NextBytes(all);
 
+            await testAsync("Sha256 on this thread: every length around the end of a block and of its room, in parts of any size, as .NET has them", async () =>
+            {
+                var large = new byte[2_200_000]; random.NextBytes(large);
+                foreach (int length in new[] { 0, 1, 55, 56, 63, 64, 65, 119, 120, 128, 1_048_575, 1_048_576, 1_048_577, 2_200_000 })
+                    foreach (int most in new[] { int.MaxValue, 70_000 })
+                    {
+                        using var sha = await SpawnDev.SpawnJS.Toolbox.Sha256.Create();
+                        for (int at = 0, part; at < length; at += part) { part = Math.Min(length - at, most == int.MaxValue ? most : random.Next(1, most)); sha.Append(large.AsSpan(at, part)); }
+                        True(sha.Length == length, $"Length is {sha.Length} after {length}");
+                        Same(sha.Finish(), Net(large.AsSpan(0, length)), $"{length} bytes");
+                        True(sha.Length == length, $"Length is {sha.Length} at the end, not {length}");
+                        await Fails<InvalidOperationException>(() => { sha.Append(large.AsSpan(0, 1)); return Task.CompletedTask; }, "more after the end");
+                    }
+            });
+
+            // 600 MB through one buffer: over 2^32 bits, and over what .NET's own can hold in a browser. The hash is the worker's for the same bytes.
+            await testAsync("Sha256 on this thread: 600 MB, without keeping them", async () =>
+            {
+                using var part = new Uint8Array(all.AsSpan(0, 1_000_000).ToArray()); using var sha = await SpawnDev.SpawnJS.Toolbox.Sha256.Create(); using var other = await Sha256Worker.Create();
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                for (int i = 0; i < 600; i++) sha.Append(part);
+                string hash = sha.Finish(); double here = 600 / clock.Elapsed.TotalSeconds;
+                for (int i = 0; i < 600; i++) await other.Append(part);
+                Same(hash, await other.Finish(), "600 MB"); Console.WriteLine($"Sha256 on this thread: {here:F0} MB/s");
+            });
+
             await testAsync("Sha256Worker: every length around the end of a block, and none, as .NET has them", async () =>
             {
                 foreach (int length in new[] { 0, 1, 54, 55, 56, 57, 62, 63, 64, 65, 119, 120, 127, 128, 1_048_575, 1_048_576, 1_048_577 })

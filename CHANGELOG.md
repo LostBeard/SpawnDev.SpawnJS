@@ -2,6 +2,11 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
+## SpawnDev.SpawnJS 3.0.26 - not released
+
+- **Added: `Sha256` (Toolbox), a SHA-256 that goes on part by part on the thread that calls,** for a shared worker, where no other worker can be started and so `Sha256Worker` has none. The same WebAssembly, about
+  350 MB/s (i7-4770, Chrome). .NET's `IncrementalHash` and `SHA256.HashDataAsync` keep all they are given in memory until the end when they run in a browser, and fail with files of 0.5 GB and more.
+
 ## SpawnDev.SpawnJS 3.0.25 - 2027-01-01
 
 - **.NET goes on in a hidden page, and faster in a visible one** (`SpawnJSRuntime.StepsByMessage`, on by default in browsers). Each `Task.Run` and each queued continuation waited for a page timer: 4 ms when they follow each other, and about one a
