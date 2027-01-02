@@ -7,7 +7,7 @@
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>True</AllowUnsafeBlocks>
 		<Version>3.0.25</Version>
-		<PackageReleaseNotes>v3.0.24 - New: a page can lend its reading workers to a shared worker (OPFSRangeReader.LendWorkersAsync). Full history: CHANGELOG.md</PackageReleaseNotes>
+		<PackageReleaseNotes>v3.0.25 - .NET goes on at full speed in a hidden page in Safari and Firefox, and faster in a visible one (SpawnJSRuntime.StepsByMessage). Full history: CHANGELOG.md</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

@@ -2,13 +2,13 @@
 
 All notable changes to SpawnDev.SpawnJS.
 
-## SpawnDev.SpawnJS 3.0.25 - not released yet
+## SpawnDev.SpawnJS 3.0.25 - 2027-01-01
 
 - **.NET goes on in a hidden page, and faster in a visible one** (`SpawnJSRuntime.StepsByMessage`, on by default in browsers). Each `Task.Run` and each queued continuation waited for a page timer: 4 ms when they follow each other, and about one a
   second in a hidden page in Safari and Firefox, where a download of 7 seconds was not done after two minutes. They go by a message now, which has neither limit. `Task.Delay` and other timers with a delay stay as they were.
   A download of 644 MB in a hidden page (two runs each): Safari 27 more than 120 -> 8 to 11 s, Safari 18.4 more than 120 -> 17 to 23 s, Firefox 162 45 -> 15 to 21 s. Visible pages took as long as before in that download; 200 times a promise and `Task.Run` in Chrome 825 -> 24 ms.
 
-## SpawnDev.SpawnJS.Blazor 3.0.25 - not released yet
+## SpawnDev.SpawnJS.Blazor 3.0.25 - 2027-01-01
 
 - **Built on SpawnDev.SpawnJS 3.0.25; no change of its own.**
 
